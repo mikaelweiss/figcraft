@@ -507,7 +507,7 @@ fn agent_settings(app: &mut FigApp, ctx: &Context) {
         if !mcp_flag {
             return;
         }
-        // The collaboration servers agents may join and publish to, as `--automation-allow-server`
+        // The collaboration servers agents may join, publish to and use team libraries on, as `--automation-allow-server`
         // gives them to `figcraft-cli mcp`; none unless the person adds them.
         ui.add_space(8.0);
         ui.label(tr("Servers agents can reach"));

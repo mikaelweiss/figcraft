@@ -27,6 +27,8 @@ struct Wire {
     waited: usize,
     /// The team library the scripted server keeps (an archive), if any.
     library: Option<Vec<u8>>,
+    /// The links of the team libraries checked in the background.
+    checked: Vec<String>,
 }
 
 struct Link(Arc<Mutex<Wire>>);
@@ -52,6 +54,14 @@ impl LiveLink for Link {
         let mut w = self.0.lock().unwrap();
         w.waited += 1;
         Ok(library(&mut w, req))
+    }
+    fn library_background(&mut self, jobs: Vec<(String, LibraryReq)>) -> bool {
+        self.0.lock().unwrap().checked.extend(jobs.into_iter().map(|(link, _)| link));
+        true
+    }
+    // The scripted links all start with their server's address.
+    fn automation_join_allowed(&self, link: &str, allowed_servers: &[String]) -> bool {
+        allowed_servers.iter().any(|server| link.starts_with(server.as_str()))
     }
     fn background(&mut self, job: u64, req: NetRequest) -> bool {
         let mut w = self.0.lock().unwrap();
@@ -345,4 +355,52 @@ fn a_confined_update_check_reports_the_refusal_not_the_cached_library() {
     let u = s.execute("library.updates", &json!({})).unwrap();
     assert_eq!((u["count"].clone(), u["errors"].as_array().map(Vec::len)), (json!(0), Some(0)), "{u}");
     assert_eq!(wire.lock().unwrap().waited, waited + 1);
+}
+
+/// Confined to automation roots that allow a server (`--automation-allow-server`), the team
+/// libraries on it are added, checked for updates and checked in the background. A library on
+/// another server is still refused before its server is asked, and so is publishing a library.
+#[test]
+fn a_confined_session_reaches_team_libraries_on_an_allowed_server_only() {
+    const OTHER: &str = "ws://127.0.0.2:9/?file=f&token=t";
+    let (mut s, wire) = session(false);
+    let kept = published();
+    wire.lock().unwrap().library = Some(kept.clone());
+    // A component of its own, for this file to publish.
+    let f = s.execute("frame.create", &json!({"x": 0, "y": 0, "width": 10, "height": 10, "name": "Tag"})).unwrap();
+    s.execute("component.create", &json!({"ids": [f["id"]]})).unwrap();
+    let dir = std::env::temp_dir().join(format!("figcraft-roots-allowed-library-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let roots =
+        Arc::new(crate::file_access::Roots::new(&[], &[dir.to_string_lossy().into_owned()]).unwrap().with_allowed_servers(vec![SERVER.into()]));
+    let refused = |r: Result<serde_json::Value, EngineError>| {
+        let e = r.unwrap_err().to_string();
+        assert!(e.contains(crate::file_access::NETWORK_REFUSED), "{e}");
+    };
+    crate::file_access::confined(Some(&roots), || {
+        s.execute("library.add", &json!({"path": LINK})).unwrap();
+        assert!(matches!(s.libraries.cached(LINK), Some(Ok(_))));
+        let u = s.execute("library.updates", &json!({})).unwrap();
+        assert_eq!(u["errors"].as_array().map(Vec::len), Some(0), "{u}");
+        let l = s.execute("library.list", &json!({})).unwrap();
+        assert!(l["libraries"][0]["error"].is_null(), "{l}");
+        s.execute("library.check", &json!({})).unwrap();
+        assert_eq!(wire.lock().unwrap().checked, [LINK]);
+
+        let waited = wire.lock().unwrap().waited;
+        refused(s.execute("library.add", &json!({"path": OTHER})));
+        assert_eq!(wire.lock().unwrap().waited, waited, "the other server was never asked");
+        refused(s.execute("library.publishToServer", &json!({"server": LINK})));
+        assert_eq!(wire.lock().unwrap().library.as_ref(), Some(&kept), "nothing was published");
+    });
+
+    // The same library followed to another server: confined, it is neither checked nor refreshed.
+    s.execute("library.add", &json!({"path": OTHER})).unwrap();
+    wire.lock().unwrap().checked.clear();
+    crate::file_access::confined(Some(&roots), || {
+        refused(s.execute("library.check", &json!({})));
+        s.refresh_server_libraries();
+    });
+    assert!(wire.lock().unwrap().checked.is_empty(), "the other server was never asked");
+    let _ = std::fs::remove_dir_all(&dir);
 }
