@@ -179,6 +179,59 @@ fn revoked_links_stop_working_at_once() {
 }
 
 #[test]
+fn replacing_a_file_keeps_its_links_and_brings_everyone_onto_the_new_document() {
+    let dir = TempDir::new("replace");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let addr = server.addr();
+    let mut a = session("Ada");
+    let p = publish(&mut a, dir.path(), addr);
+    let file = Invite::parse(&p.edit).unwrap().file;
+    let endpoint = Endpoint::plain(addr.to_string());
+    let ask = |req: Admin| manage::request(&endpoint, &key(dir.path()), vec![req], &NetLimits::default(), Duration::from_secs(5)).unwrap().remove(0);
+    let mut b = join(&p.edit, "Bo");
+    let mut c = join(&p.view, "Cy");
+    pump(&mut [&mut a, &mut b, &mut c], "everyone in", |s| s.iter().all(|x| live(x)) && s[0].live().peers.len() == 2);
+    let old = id_of(&a.execute("shape.ellipse", &json!({"x": 0, "y": 0, "width": 30, "height": 30})).unwrap());
+    pump(&mut [&mut a, &mut b, &mut c], "the old content everywhere", |s| s.iter().all(|x| x.doc().unwrap().contains(old)));
+    let AdminReply::Links(links) = ask(Admin::Links { file: file.clone() }) else { panic!() };
+
+    // Replaced in place: the same id, renamed, its links untouched.
+    let snapshot = crate::test_util::snapshot("Replaced");
+    assert_eq!(ask(Admin::Replace { file: file.clone(), name: Some("Replaced".into()), snapshot: snapshot.clone() }), AdminReply::Done);
+    let AdminReply::Files(files) = ask(Admin::Files) else { panic!() };
+    assert!(matches!(files.as_slice(), [f] if f.id == file && f.name == "Replaced"), "{files:?}");
+    assert_eq!(ask(Admin::Links { file: file.clone() }), AdminReply::Links(links));
+
+    // Everyone connected before reconnects with the link they had and gets the new document, not
+    // the old one and not a refusal.
+    let mut new = figcraft_collab::Replica::from_snapshot(snapshot).unwrap().document().clone();
+    new.name = "Replaced".into();
+    pump(&mut [&mut a, &mut b, &mut c], "everyone on the new document", |s| s.iter().all(|x| live(x) && same(x.doc().unwrap(), &new)));
+    assert!([&a, &b, &c].iter().all(|s| !s.doc().unwrap().contains(old)));
+    assert_eq!(c.live_summary()["access"], "view", "the view link still only views");
+    // The session goes on: an edit reaches everyone, and someone new joins with the old link.
+    let rect = id_of(&b.execute("shape.rectangle", &json!({"x": 300, "y": 0, "width": 20, "height": 20})).unwrap());
+    let mut d = join(&p.edit, "Di");
+    pump(&mut [&mut a, &mut b, &mut c, &mut d], "the new session going on", |s| s.iter().all(|x| live(x) && x.doc().unwrap().contains(rect)));
+
+    // What can't be replaced isn't, and says why; nobody is disconnected for it.
+    let unknown = ask(Admin::Replace { file: "0000000000000000".into(), name: None, snapshot: crate::test_util::snapshot("X") });
+    assert!(matches!(&unknown, AdminReply::Failed { reason } if reason.contains("isn't on the server")), "{unknown:?}");
+    let bad = ask(Admin::Replace { file: file.clone(), name: None, snapshot: Vec::new() });
+    assert!(matches!(bad, AdminReply::Failed { .. }), "{bad:?}");
+    pump(&mut [&mut a, &mut b, &mut c, &mut d], "nobody moved", |s| s.iter().all(|x| live(x) && x.doc().unwrap().contains(rect)));
+
+    // After a restart the replaced file, with what was made on it, is what opens.
+    let last = b.doc().unwrap().clone();
+    server.stop();
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let mut e = join(&p.view.replace(&addr.to_string(), &server.addr().to_string()), "Ed");
+    pump(&mut [&mut e], "Ed in", |s| live(s[0]));
+    assert!(same(e.doc().unwrap(), &last));
+    server.stop();
+}
+
+#[test]
 fn expired_links_stop_opening_and_say_why() {
     let dir = TempDir::new("expire");
     let mut server = crate::start(&config(dir.path())).unwrap();

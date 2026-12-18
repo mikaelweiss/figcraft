@@ -1,8 +1,8 @@
 use super::{
-    Access, Action, AdminReply, BLOCKED, Change, Entry, FILES, FileInfo, FileRow, HostInfo, Instant, IpAddr, KEY_ONLY, LINKS, LOG, LOG_HEADER,
-    MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, Parked, REPORTS, Replica,
-    ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks, ip_key, new_link, now,
-    same_secret, token, write_json,
+    Access, Action, AdminReply, BLOCKED, Change, Document, Entry, FILES, FileInfo, FileRow, HostInfo, Instant, IpAddr, KEY_ONLY, LINKS, LOG,
+    LOG_HEADER, MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, Parked,
+    REPORTS, Replica, ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks, ip_key,
+    new_link, now, same_secret, token, write_json,
 };
 
 impl Store {
@@ -103,23 +103,14 @@ impl Store {
         if let Some(why) = self.low_disk() {
             return Err(why);
         }
-        let replica = Replica::from_snapshot(snapshot.to_vec()).map_err(|e| format!("the file couldn't be read: {e}"))?;
-        if replica.document().node_count() > self.cfg.core.max_nodes {
-            return Err(format!("the file has more than {} layers", self.cfg.core.max_nodes));
-        }
-        let mut doc = replica.document().clone();
+        let mut doc = self.uploaded(snapshot)?;
         // The name the file keeps, whichever one it comes from, is cleaned.
         let name = match clean_name(name) {
             n if n.is_empty() => clean_name(&doc.name),
             n => n,
         };
         doc.name = name.clone();
-        let server = Server::new(doc, "", self.cfg.core);
-        let state = server.state().map_err(|e| e.to_string())?;
-        let bytes = disk::encode_snapshot(1, &state)?;
-        if bytes.len() as u64 > self.cfg.max_file_bytes {
-            return Err(format!("the file is {} MiB; this server keeps files up to {} MiB", bytes.len() >> 20, self.cfg.max_file_bytes >> 20));
-        }
+        let bytes = self.new_snapshot(doc, 1)?;
         fits(bytes.len() as u64)?;
         let id = loop {
             let id = token::file_id()?;
@@ -167,6 +158,86 @@ impl Store {
             None => log::info!("event=published file={id} bytes={} by={}", bytes.len(), if team { "team" } else { "key" }),
         }
         Ok((info, NewLink { link: edit.info(&id), token: edit_token }, NewLink { link: view.info(&id), token: view_token }, owner))
+    }
+
+    /// The document an upload (publishing or replacing a file) holds, within the server's limit
+    /// on layers.
+    fn uploaded(&self, snapshot: &[Change]) -> Result<Document, String> {
+        let replica = Replica::from_snapshot(snapshot.to_vec()).map_err(|e| format!("the file couldn't be read: {e}"))?;
+        if replica.document().node_count() > self.cfg.core.max_nodes {
+            return Err(format!("the file has more than {} layers", self.cfg.core.max_nodes));
+        }
+        Ok(replica.document().clone())
+    }
+
+    /// A new session's state for `doc` as snapshot `generation`, within the server's limit on a
+    /// file's size.
+    fn new_snapshot(&self, doc: Document, generation: u64) -> Result<Vec<u8>, String> {
+        let state = Server::new(doc, "", self.cfg.core).state().map_err(|e| e.to_string())?;
+        let bytes = disk::encode_snapshot(generation, &state)?;
+        if bytes.len() as u64 > self.cfg.max_file_bytes {
+            return Err(format!("the file is {} MiB; this server keeps files up to {} MiB", bytes.len() >> 20, self.cfg.max_file_bytes >> 20));
+        }
+        Ok(bytes)
+    }
+
+    /// Replace `file`'s document with `snapshot` in place (with the server key): its id, links,
+    /// owner token and team library stay; its name on the server becomes `name` when given (the
+    /// document then takes it too, as when publishing). The new state is a new session, so a
+    /// client resuming the old one is welcomed as new and loads the document whole; its open
+    /// session (and one kept loaded) is let go here, and the hub must close it without saving.
+    ///
+    /// `Err` says why, and whether the file's open state was let go all the same (its log was
+    /// already started over): the hub then closes its session too, so everyone reconnects to what
+    /// is on disk.
+    pub fn replace(&mut self, file: &str, name: Option<&str>, snapshot: &[Change]) -> Result<(), (String, bool)> {
+        let kept = |why: String| (why, false);
+        let name = match name.map(clean_name) {
+            Some(n) if n.is_empty() => return Err(kept("give the file a name".into())),
+            n => n,
+        };
+        let entry = self.files.get(file).ok_or_else(|| kept("this file isn't on the server (it may have been removed)".into()))?;
+        let listed = entry.meta.name.clone();
+        let open = entry.log.as_ref().or(entry.parked.as_ref().map(|p| &p.log)).map(|l| l.generation);
+        if let Some(why) = self.low_disk() {
+            return Err(kept(why));
+        }
+        let dir = self.dir(file);
+        let generation = open
+            .or_else(|| disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap()).ok().and_then(|b| disk::check_snapshot(&b).ok()))
+            .unwrap_or(0)
+            .checked_add(1)
+            .ok_or_else(|| kept("the file's generation can't go any higher".into()))?;
+        let mut doc = self.uploaded(snapshot).map_err(kept)?;
+        match &name {
+            Some(n) => doc.name = n.clone(),
+            None if clean_name(&doc.name).is_empty() => doc.name = listed,
+            None => {}
+        }
+        let bytes = self.new_snapshot(doc, generation).map_err(kept)?;
+        // The empty log first: cut short before the snapshot, the old snapshot opens alone (the
+        // new log's generation isn't its own), and no old edit is ever replayed onto the new
+        // document. Written over by rename, a failed write leaves the old log as it was.
+        disk::write_atomic(&dir.join(LOG), &disk::log_header(generation)).map_err(|e| kept(format!("couldn't replace the file: {e}")))?;
+        // From here the open session's log is no longer the file's: it is let go whatever follows.
+        self.cut_short.retain(|f| f != file);
+        let t = now();
+        let e = self.entry(file).map_err(|why| (why, true))?;
+        (e.log, e.parked) = (None, None);
+        disk::write_atomic(&dir.join(SNAPSHOT), &bytes).map_err(|err| (format!("couldn't replace the file: {err}"), true))?;
+        e.bytes = (bytes.len() + LOG_HEADER) as u64;
+        e.meta.seq = 0;
+        e.meta.updated = t;
+        let before = e.meta.name.clone();
+        if let Some(n) = name {
+            e.meta.name = n;
+        }
+        if let Err(err) = write_json(&dir.join(META), &e.meta) {
+            e.meta.name = before;
+            return Err((format!("the file was replaced, but its description couldn't be updated: {err}"), true));
+        }
+        log::info!("event=replaced file={file} bytes={}", bytes.len());
+        Ok(())
     }
 
     /// The files kept, with what the operator moderates by.

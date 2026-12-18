@@ -549,3 +549,58 @@ fn every_leftover_temporary_file_is_removed_at_startup() {
         assert!(!path.exists(), "leftover not cleaned at startup: {}", path.display());
     }
 }
+
+#[test]
+fn a_replaced_file_opens_its_new_document_even_just_after_everyone_left() {
+    let dir = TempDir::new("replace");
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let (id, edit, view) = publish(&mut store, "Old");
+    let mut server = store.open(&id).unwrap();
+    let mut a = join(&mut server, Access::Edit);
+    rename(&mut server, &mut a, "Edited");
+    store.changed(&id, &mut server);
+    store.flush();
+    // Everyone left: the session is kept loaded for a quick return.
+    assert!(store.idle(&id, &mut server));
+    assert_eq!(store.parked(), 1);
+    store.replace(&id, None, &snapshot(doc("New"))).unwrap();
+    assert_eq!(store.parked(), 0, "the superseded session isn't what opens next");
+    let server = store.open(&id).unwrap();
+    assert_eq!(server.replica().document().name, "New");
+    assert_ne!(page_name(&server), "Edited");
+    // Its listing name and links stay.
+    assert_eq!(store.list(&|_| None)[0].name, "Old");
+    assert!(store.admit(&id, &edit).is_ok() && store.admit(&id, &view).is_ok());
+    // A restart opens the same.
+    drop((server, store));
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    assert!(store.problems().is_empty(), "{:?}", store.problems());
+    assert_eq!(store.open(&id).unwrap().replica().document().name, "New");
+}
+
+#[test]
+fn a_replace_cut_short_never_mixes_the_old_log_into_the_new_document() {
+    let dir = TempDir::new("replacecut");
+    let c = StoreConfig { compact_after: 1000, ..cfg(dir.path()) };
+    let folder = dir.path().join(FILES);
+    let mut store = Store::open(dir.path(), c.clone()).unwrap();
+    let (id, _, _) = publish(&mut store, "Old");
+    let mut server = store.open(&id).unwrap();
+    let mut a = join(&mut server, Access::Edit);
+    rename(&mut server, &mut a, "Edited");
+    store.changed(&id, &mut server);
+    store.flush();
+    // The log starts over, then the snapshot can't be written.
+    let blocker = disk::temp_of(&folder.join(&id).join(SNAPSHOT));
+    fs::create_dir(&blocker).unwrap();
+    let (_, let_go) = store.replace(&id, Some("New"), &snapshot(doc("New"))).unwrap_err();
+    assert!(let_go, "the open session no longer matches the file's log: the hub must close it");
+    assert_eq!(store.list(&|_| None)[0].name, "Old");
+    // A crash, then the disk recovers: the old document opens whole, nothing of either mixed in.
+    drop(store);
+    fs::remove_dir(&blocker).unwrap();
+    let mut store = Store::open(dir.path(), c).unwrap();
+    let restored = store.open(&id).unwrap();
+    assert_eq!(restored.replica().document().name, "Old");
+    assert_ne!(page_name(&restored), "Edited", "the old log isn't replayed past its snapshot");
+}

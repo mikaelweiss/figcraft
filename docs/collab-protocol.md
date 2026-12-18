@@ -291,6 +291,10 @@ so everything an older peer reads is unchanged. A server from before it can't re
 refuses the connection ("that message couldn't be read"): the app then shows the files it has
 recorded as they are, without their state on the server. An older app never sends it.
 
+**Replacing a file** came later within version 2 the same way: `Admin replace` is a new variant
+at the end of `Admin` (after `web`), so every request an older peer reads keeps its bytes. A server
+from before it can't read the request and refuses the connection ("that message couldn't be read").
+
 **The image cache** came later within version 2 the same way (#1313). A file that is mostly
 pictures is mostly image bytes, and every welcome used to carry all of them. A client that keeps the
 images it has seen by content hash (the browser build, in IndexedDB) says so with the word
@@ -358,6 +362,7 @@ Client → server:
 | `Resolve {protocol, client_version, code}` | Instead of `Hello`: ask which file a join code opens (the code's nine symbols). Answered with `Resolved`, then the server closes the connection; a code it doesn't know, too many wrong ones from the address, or a session hosted by an app is `Refused` with the reason. |
 | `Images {keys}` | Only to a server that sent a `CatchUp::Lean` welcome: the bytes of these images of the file (content-hash keys, at most 1,024; other keys are ignored). Answered with `Images`. |
 | `Admin {code {file, token}}` | A later managing request (with the server key, or the file's owner token on an open hosting connection): a new join code for the link of `file` whose token this is. A link has one code; asking again replaces it. |
+| `Admin {replace {file, name?, snapshot}}` | A later managing request, with the server key only: replace `file`'s document with `snapshot` (as `publish` takes it, within the same size and layer limits) in place. Its id, links, owner token and team library stay; `name`, when given, renames it on the server. The new document is a new session: everyone in the file is closed with the restart code and reconnects with the link they had, and their resume (of the old session) is welcomed as new with the whole document. Answered `done` or `failed {reason}`. |
 | `Admin {owned {files: [[file, owner]]}}` | A later request, on any open hosting connection (also one that named no file when it opened): what became of the files these `(file id, owner token)` pairs own, at most 200 a request. Answered with `Admin owned`. |
 
 Server → client:

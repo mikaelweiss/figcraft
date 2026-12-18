@@ -155,6 +155,10 @@ const MAX_BARRED: usize = 256;
 /// What everyone in a file is told when its changes couldn't be saved (they reconnect).
 const UNSAVED: &str = "The server couldn't save the latest changes; reconnecting";
 
+/// What everyone in a file is told when its operator replaced its document (they reconnect and
+/// load the new one).
+const REPLACED: &str = "This file was updated on the server; reconnecting";
+
 /// Owns the open files' servers and routes their messages.
 struct Hub<B> {
     in_flight: InFlight,
@@ -696,6 +700,11 @@ impl<B: Backend> Hub<B> {
             self.barred.remove(&file);
             self.kick(&users, "this file was removed from the server");
         }
+        if let Some(file) = handled.replaced {
+            log::info!("file {file}: its document was replaced; reconnecting everyone in it");
+            // People removed from it stay out: they come straight back to the same file.
+            self.reconnect_all(&file, REPLACED);
+        }
         if let Some(ip) = handled.blocked {
             let users: Vec<u64> = self.conns.iter().filter(|(_, c)| c.ip == ip).map(|(k, _)| *k).collect();
             self.kick(&users, "this server no longer accepts connections from your address");
@@ -755,13 +764,20 @@ impl<B: Backend> Hub<B> {
     /// and their apps send again what wasn't confirmed).
     fn unsaved(&mut self, file: &str) {
         log::error!("file {file}: changes couldn't be saved; reconnecting everyone in it");
+        self.reconnect_all(file, UNSAVED);
+    }
+
+    /// Close `file`'s session without saving (nobody hears what it still had to say) and tell
+    /// everyone in it `why` with the restart close code: their apps reconnect with the same link
+    /// and the file opens again from what the backend keeps.
+    fn reconnect_all(&mut self, file: &str, why: &str) {
         self.outbox.retain(|(f, _)| f != file);
         self.rooms.remove(file);
         let users: Vec<u64> =
             self.conns.iter().filter(|(_, c)| matches!(&c.kind, Kind::Joined { file: f, .. } if f == file)).map(|(k, _)| *k).collect();
         for conn in users {
             if let Some(c) = self.conns.remove(&conn)
-                && c.out.tx.try_send(Out::Close(CloseCode::Restart, reason(UNSAVED))).is_err()
+                && c.out.tx.try_send(Out::Close(CloseCode::Restart, reason(why))).is_err()
             {
                 shutdown(&c.sock);
             }
