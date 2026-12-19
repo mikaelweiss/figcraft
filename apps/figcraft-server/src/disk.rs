@@ -82,7 +82,7 @@ pub fn stage(path: &Path, bytes: &[u8]) -> io::Result<()> {
 
 /// Put the version [`stage`]d for `path` in place.
 pub fn commit_staged(path: &Path) -> io::Result<()> {
-    fs::rename(temp_of(path), path)?;
+    rename(&temp_of(path), path)?;
     sync_dir(path.parent());
     Ok(())
 }
@@ -159,6 +159,29 @@ pub fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, String> {
 thread_local! {
     /// Files read and written on this thread (tests: what an action costs, #1074).
     static IO: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+    /// Renames on this thread to let through, then to fail (tests: a disk failing part way).
+    static FAIL_RENAMES: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// [`fs::rename`], which tests can make fail ([`fail_renames`]).
+pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    {
+        let (pass, fail) = FAIL_RENAMES.get();
+        if pass > 0 {
+            FAIL_RENAMES.set((pass - 1, fail));
+        } else if fail > 0 {
+            FAIL_RENAMES.set((0, fail - 1));
+            return Err(io::Error::other("the disk failed (a test)"));
+        }
+    }
+    fs::rename(from, to)
+}
+
+/// Let the next `pass` renames on this thread through, then fail `fail` of them.
+#[cfg(test)]
+pub(crate) fn fail_renames(pass: u32, fail: u32) {
+    FAIL_RENAMES.set((pass, fail));
 }
 
 /// Count a file read or write (a log append counts as a write).

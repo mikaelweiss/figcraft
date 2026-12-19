@@ -203,6 +203,8 @@ impl Store {
             return Err(kept(why));
         }
         let dir = self.dir(file);
+        // An earlier replace whose undo failed is finished first: its kept log is the only copy.
+        super::finish_replace(&dir).map_err(kept)?;
         let generation = open
             .or_else(|| disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap()).ok().and_then(|b| disk::check_snapshot(&b).ok()))
             .unwrap_or(0)
@@ -217,10 +219,9 @@ impl Store {
         let bytes = self.new_snapshot(doc, generation).map_err(kept)?;
         // Every step but the last can be undone: the new snapshot is written aside, and the old
         // log kept under another name until the new snapshot is in place. A failure puts the old
-        // log back; a crash part way is undone when the server starts (see `Store::check`).
+        // log back; whatever stops that is finished before the file is next read (`finish_replace`).
         let (snap, log, old_log) = (dir.join(SNAPSHOT), dir.join(LOG), dir.join(LOG_REPLACED));
         let failed = |e: std::io::Error| format!("couldn't replace the file: {e}");
-        disk::remove_stale(&old_log);
         if let Err(e) = disk::stage(&snap, &bytes) {
             disk::remove_stale(&disk::temp_of(&snap));
             return Err(kept(failed(e)));
@@ -235,14 +236,18 @@ impl Store {
         };
         // The empty log before the snapshot, so no old edit is ever replayed onto the new document.
         if let Err(e) = disk::write_atomic(&log, &disk::log_header(generation)).and_then(|()| disk::commit_staged(&snap)) {
-            return Err(undo_replace(&dir, had_log, failed(e)));
+            let (why, let_go) = undo_replace(&dir, had_log, failed(e));
+            if let_go {
+                // The file opens again only once the undo is finished (see `Store::load`).
+                self.let_go(file);
+            }
+            return Err((why, let_go));
         }
         disk::remove_stale(&old_log);
         // The open session's log is no longer the file's: it is let go.
-        self.cut_short.retain(|f| f != file);
+        self.let_go(file);
         let t = now();
         let e = self.entry(file).map_err(|why| (why, true))?;
-        (e.log, e.parked) = (None, None);
         e.bytes = (bytes.len() + LOG_HEADER) as u64;
         e.meta.seq = 0;
         e.meta.updated = t;
@@ -256,6 +261,14 @@ impl Store {
         }
         log::info!("event=replaced file={file} bytes={}", bytes.len());
         Ok(())
+    }
+
+    /// Drop `file`'s open session and one kept loaded: what is on disk is what opens next.
+    fn let_go(&mut self, file: &str) {
+        self.cut_short.retain(|f| f != file);
+        if let Some(e) = self.files.get_mut(file) {
+            (e.log, e.parked) = (None, None);
+        }
     }
 
     /// The files kept, with what the operator moderates by.
@@ -520,7 +533,7 @@ impl Store {
 fn undo_replace(dir: &std::path::Path, had_log: bool, why: String) -> (String, bool) {
     let (log, snap) = (dir.join(LOG), dir.join(SNAPSHOT));
     let restored = if had_log {
-        fs::rename(dir.join(LOG_REPLACED), &log)
+        disk::rename(&dir.join(LOG_REPLACED), &log)
     } else {
         fs::remove_file(&log).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
     };

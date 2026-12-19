@@ -613,6 +613,34 @@ fn a_replace_that_fails_keeps_the_file_as_it_was() {
 }
 
 #[test]
+fn a_replace_whose_undo_fails_reopens_the_file_as_it_was_without_a_restart() {
+    let dir = TempDir::new("replaceundo");
+    let c = StoreConfig { compact_after: 1000, ..cfg(dir.path()) };
+    let mut store = Store::open(dir.path(), c.clone()).unwrap();
+    let (id, _, _) = publish(&mut store, "Old");
+    let mut server = store.open(&id).unwrap();
+    let mut a = join(&mut server, Access::Edit);
+    rename(&mut server, &mut a, "Edited");
+    store.changed(&id, &mut server);
+    store.flush();
+    // The log starts over, then neither the new snapshot nor the old log can be put in place.
+    disk::fail_renames(1, 2);
+    let (_, let_go) = store.replace(&id, Some("New"), &snapshot(doc("New"))).unwrap_err();
+    assert!(let_go, "the open session no longer matches the file's log: the hub must close it");
+    // Everyone reconnects at once (the disk works again): the file opens as it was.
+    drop(server);
+    let reopened = store.open(&id).unwrap();
+    assert_eq!(reopened.replica().document().name, "Old");
+    assert_eq!(page_name(&reopened), "Edited", "no saved edit is lost");
+    let folder = dir.path().join(FILES).join(&id);
+    assert!(!folder.join(LOG_REPLACED).exists() && !disk::temp_of(&folder.join(SNAPSHOT)).exists());
+    // And after a restart.
+    drop((reopened, store));
+    let mut store = Store::open(dir.path(), c).unwrap();
+    assert_eq!(page_name(&store.open(&id).unwrap()), "Edited");
+}
+
+#[test]
 fn a_replace_cut_short_by_a_crash_is_undone_when_the_server_starts() {
     let dir = TempDir::new("replacecrash");
     let c = StoreConfig { compact_after: 1000, ..cfg(dir.path()) };

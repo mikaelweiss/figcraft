@@ -627,20 +627,7 @@ impl Store {
     /// A file folder's description and links, after checking its snapshot and log. Leftover
     /// temporary files (writes cut short) are removed.
     fn check(&self, path: &Path) -> Result<Entry, String> {
-        // A replace cut short: its new snapshot still aside means it didn't finish, so the old log
-        // goes back; otherwise the new snapshot is in place and the old log is done with.
-        let old_log = path.join(LOG_REPLACED);
-        if old_log.exists() {
-            if disk::temp_of(&path.join(SNAPSHOT)).exists() {
-                fs::rename(&old_log, path.join(LOG)).map_err(|e| format!("couldn't undo a replace cut short ({e})"))?;
-                // Still there when the log never started over (a rename onto the same file).
-                disk::remove_stale(&old_log);
-                disk::sync_dir(Some(path));
-                log::info!("file at {}: a replace was cut short; it opens as it was", path.display());
-            } else {
-                disk::remove_stale(&old_log);
-            }
-        }
+        finish_replace(path)?;
         for name in [SNAPSHOT, LOG, META, LINKS, USAGE, ACTIONS, ASSET_ACTIONS] {
             disk::remove_stale(&disk::temp_of(&path.join(name)));
         }
@@ -748,4 +735,26 @@ fn write_json<T: Serialize + ?Sized>(path: &Path, value: &T) -> Result<(), Strin
 fn new_link(access: Access, label: &str, created: u64) -> Result<(Link, String), String> {
     let token = token::secret()?;
     Ok((Link { id: token::file_id()?, access, label: label.to_string(), created, hash: hash(&token), code: None, team: None, expires: None }, token))
+}
+
+/// Finish a replace of the file in `dir` that was cut short (by a crash, or a failure its undo
+/// couldn't get past): with its new snapshot still aside it didn't finish, so the old log goes
+/// back; otherwise the new snapshot is in place and the old log is done with. Run before the
+/// file's snapshot and log are read: until it succeeds they don't go together.
+pub(super) fn finish_replace(dir: &Path) -> Result<(), String> {
+    let old_log = dir.join(LOG_REPLACED);
+    if !old_log.exists() {
+        return Ok(());
+    }
+    if disk::temp_of(&dir.join(SNAPSHOT)).exists() {
+        disk::rename(&old_log, &dir.join(LOG)).map_err(|e| format!("a replace cut short couldn't be undone ({e})"))?;
+        // Still there when the log never started over (a rename onto the same file).
+        disk::remove_stale(&old_log);
+        disk::sync_dir(Some(dir));
+        disk::remove_stale(&disk::temp_of(&dir.join(SNAPSHOT)));
+        log::info!("file at {}: a replace was cut short; it opens as it was", dir.display());
+    } else {
+        disk::remove_stale(&old_log);
+    }
+    Ok(())
 }
