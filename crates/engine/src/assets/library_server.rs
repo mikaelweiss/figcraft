@@ -276,10 +276,11 @@ impl Session {
             Some(Ok(lib)) => Some(lib.manifest.version),
             _ => None,
         };
-        // Confined to automation roots, the server isn't asked (#1095). That is no offline
-        // failure: the last version fetched doesn't stand in for an answer, so `library.updates`
-        // and `library.list` say the check was refused instead of reporting no updates.
-        if let Some(why) = crate::file_access::network_refused() {
+        // Confined to automation roots, only a server they allow is asked (#1095). A refusal is no
+        // offline failure: the last version fetched doesn't stand in for an answer, so
+        // `library.updates` and `library.list` say the check was refused instead of reporting no
+        // updates.
+        if let Some(why) = self.library_refused(path) {
             return Err(EngineError::Other(why));
         }
         let usage = self.doc().ok().map(|d| {
@@ -293,6 +294,15 @@ impl Session {
             Err(e) => Err(e.to_string()),
         };
         self.take_library(path, reply).map_err(EngineError::Other)
+    }
+
+    /// Why the team library behind share link `link` may not be asked now: automation roots
+    /// confine the work and its server isn't one they allow (`--automation-allow-server`, matched
+    /// as a join link is: scheme, host, port and path prefix). `None` when it may be asked.
+    pub(crate) fn library_refused(&mut self, link: &str) -> Option<String> {
+        let roots = crate::file_access::current()?;
+        let allowed = self.live.link().is_some_and(|net| net.automation_join_allowed(link, roots.allowed_servers()));
+        (!allowed).then(|| crate::file_access::NETWORK_REFUSED.to_string())
     }
 
     /// Whether team library `link` is one you added or checked here ([`Prefs::team_libraries`](crate::Prefs)):
@@ -325,7 +335,7 @@ impl Session {
     /// (a plugin's check asks no other library).
     pub(crate) fn refresh_libraries(&mut self, only: Option<&[String]>) {
         let Ok(doc) = self.doc() else { return };
-        let jobs: Vec<(String, LibraryReq)> = doc
+        let mut jobs: Vec<(String, LibraryReq)> = doc
             .libraries
             .enabled
             .iter()
@@ -347,8 +357,9 @@ impl Session {
                 std::iter::once(fetch).chain(reports.into_iter().flatten()).chain(asset_reports).map(|req| (l.path.clone(), req))
             })
             .collect();
-        // Confined to automation roots, nothing reaches a server (#1095).
-        if jobs.is_empty() || crate::file_access::network_refused().is_some() {
+        // Confined to automation roots, only a server they allow is asked (#1095).
+        jobs.retain(|(link, _)| self.library_refused(link).is_none());
+        if jobs.is_empty() {
             return;
         }
         if let Some(net) = self.live.link() {
@@ -369,7 +380,7 @@ impl Session {
             Some(Ok(lib)) => lib.manifest.version < version,
             _ => true,
         };
-        let jobs: Vec<(String, LibraryReq)> = doc
+        let mut jobs: Vec<(String, LibraryReq)> = doc
             .libraries
             .enabled
             .iter()
@@ -382,8 +393,9 @@ impl Session {
                 (l.path.clone(), LibraryReq::Fetch { have, usage: Some(usage(&doc, &l.id)) })
             })
             .collect();
-        // Confined to automation roots, nothing reaches a server (#1095).
-        if jobs.is_empty() || crate::file_access::network_refused().is_some() {
+        // Confined to automation roots, only a server they allow is asked (#1095).
+        jobs.retain(|(link, _)| self.library_refused(link).is_none());
+        if jobs.is_empty() {
             return;
         }
         let waiting = &mut self.live.library_notices;

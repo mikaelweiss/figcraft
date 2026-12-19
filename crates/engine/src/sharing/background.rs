@@ -14,6 +14,7 @@
 //! before, waiting for each answer; so does a link that can't send in the background. Nothing here
 //! starts a request: only a command does, when something asks for it.
 
+use figcraft_collab::message::LibraryReq;
 use serde_json::Value;
 
 use crate::live::{NetReply, NetRequest};
@@ -127,8 +128,9 @@ impl Session {
     /// time ([`EngineError::Waiting`]), else waited for. With the answer, the request that was
     /// answered when it was an earlier one (what it carried then).
     pub(crate) fn net(&mut self, req: NetRequest) -> Result<(NetReply, Option<NetRequest>)> {
+        let refused = self.net_refused(&req);
         let Some(link) = self.live.link() else { return Err(EngineError::Other(req.unavailable().into())) };
-        if let Some(why) = crate::file_access::network_refused() {
+        if let Some(why) = refused {
             return Err(EngineError::Other(why));
         }
         if let Some(run) = self.background.run.as_mut() {
@@ -147,6 +149,16 @@ impl Session {
             }
         }
         Ok((link.request(req), None))
+    }
+
+    /// Why `req` may not reach its server: automation roots confine the work, and it isn't a
+    /// request to a team library on a server they allow ([`Self::library_refused`]). Publishing a
+    /// library stays refused there, as does everything else.
+    fn net_refused(&mut self, req: &NetRequest) -> Option<String> {
+        match req {
+            NetRequest::Library { link, req } if !matches!(req, LibraryReq::Publish { .. }) => self.library_refused(link),
+            _ => crate::file_access::network_refused(),
+        }
     }
 }
 

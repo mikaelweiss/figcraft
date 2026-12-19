@@ -252,7 +252,7 @@ impl Server {
             files
         } else {
             format!(
-                "{files} Collaboration: may only join links on {} and publish or share files there; other network requests are refused.",
+                "{files} Collaboration: may only join links on {}, publish or share files there and use its team libraries (library.add with a share link on it); other network requests are refused.",
                 j["allowedServers"]
             )
         }
