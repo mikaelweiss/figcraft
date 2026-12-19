@@ -519,7 +519,11 @@ fn agent_settings(app: &mut FigApp, ctx: &Context) {
             3,
         );
         let t = Tokens::get(ui.ctx());
-        crate::widgets::label(ui, tr("Agents can join and publish only on these servers. None: agents can't reach any server."), t.text_secondary);
+        crate::widgets::label(
+            ui,
+            tr("Agents can join, publish and use team libraries only on these servers. None: agents can't reach any server."),
+            t.text_secondary,
+        );
     });
     if let Some(text) = next_servers {
         let list: Vec<&str> = text.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
