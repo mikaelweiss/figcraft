@@ -10,7 +10,7 @@ use figcraft_collab::{Client, Outgoing, Replica, Server};
 use figcraft_collab_net::hub::Backend;
 use figcraft_doc::{Document, NodeKind};
 
-use crate::disk::{self, LINKS, LOG, META, SNAPSHOT};
+use crate::disk::{self, LINKS, LOG, LOG_REPLACED, META, SNAPSHOT};
 use crate::store::{FILES, Store, StoreConfig, hash};
 use crate::test_util::{TempDir, config};
 
@@ -579,10 +579,43 @@ fn a_replaced_file_opens_its_new_document_even_just_after_everyone_left() {
 }
 
 #[test]
-fn a_replace_cut_short_never_mixes_the_old_log_into_the_new_document() {
-    let dir = TempDir::new("replacecut");
+fn a_replace_that_fails_keeps_the_file_as_it_was() {
+    // Stopped writing the new snapshot aside, then starting the log over (after the old log is kept).
+    for blocked in [SNAPSHOT, LOG] {
+        let dir = TempDir::new("replacefail");
+        let c = StoreConfig { compact_after: 1000, ..cfg(dir.path()) };
+        let folder = dir.path().join(FILES);
+        let mut store = Store::open(dir.path(), c.clone()).unwrap();
+        let (id, _, _) = publish(&mut store, "Old");
+        let mut server = store.open(&id).unwrap();
+        let mut a = join(&mut server, Access::Edit);
+        // Saved only in the log: no compaction since.
+        rename(&mut server, &mut a, "Edited");
+        store.changed(&id, &mut server);
+        store.flush();
+        let blocker = disk::temp_of(&folder.join(&id).join(blocked));
+        fs::create_dir(&blocker).unwrap();
+        let (_, let_go) = store.replace(&id, Some("New"), &snapshot(doc("New"))).unwrap_err();
+        assert!(!let_go, "{blocked}: nothing changed, so the open session goes on");
+        assert_eq!(store.list(&|_| None)[0].name, "Old");
+        assert!(!folder.join(&id).join(LOG_REPLACED).exists(), "{blocked}: the kept log is put back");
+        // The session still saves to the file's log.
+        rename(&mut server, &mut a, "Edited again");
+        store.changed(&id, &mut server);
+        store.flush();
+        drop((server, store));
+        fs::remove_dir(&blocker).unwrap();
+        let mut store = Store::open(dir.path(), c).unwrap();
+        let reopened = store.open(&id).unwrap();
+        assert_eq!(reopened.replica().document().name, "Old", "{blocked}");
+        assert_eq!(page_name(&reopened), "Edited again", "{blocked}: no saved edit is lost");
+    }
+}
+
+#[test]
+fn a_replace_cut_short_by_a_crash_is_undone_when_the_server_starts() {
+    let dir = TempDir::new("replacecrash");
     let c = StoreConfig { compact_after: 1000, ..cfg(dir.path()) };
-    let folder = dir.path().join(FILES);
     let mut store = Store::open(dir.path(), c.clone()).unwrap();
     let (id, _, _) = publish(&mut store, "Old");
     let mut server = store.open(&id).unwrap();
@@ -590,17 +623,16 @@ fn a_replace_cut_short_never_mixes_the_old_log_into_the_new_document() {
     rename(&mut server, &mut a, "Edited");
     store.changed(&id, &mut server);
     store.flush();
-    // The log starts over, then the snapshot can't be written.
-    let blocker = disk::temp_of(&folder.join(&id).join(SNAPSHOT));
-    fs::create_dir(&blocker).unwrap();
-    let (_, let_go) = store.replace(&id, Some("New"), &snapshot(doc("New"))).unwrap_err();
-    assert!(let_go, "the open session no longer matches the file's log: the hub must close it");
-    assert_eq!(store.list(&|_| None)[0].name, "Old");
-    // A crash, then the disk recovers: the old document opens whole, nothing of either mixed in.
-    drop(store);
-    fs::remove_dir(&blocker).unwrap();
+    drop((server, store));
+    // The disk as a crash leaves it after the log started over, before the new snapshot is in place.
+    let folder = dir.path().join(FILES).join(&id);
+    fs::hard_link(folder.join(LOG), folder.join(LOG_REPLACED)).unwrap();
+    disk::write_atomic(&folder.join(LOG), &disk::log_header(99)).unwrap();
+    fs::write(disk::temp_of(&folder.join(SNAPSHOT)), b"the new snapshot").unwrap();
     let mut store = Store::open(dir.path(), c).unwrap();
+    assert!(store.problems().is_empty(), "{:?}", store.problems());
     let restored = store.open(&id).unwrap();
     assert_eq!(restored.replica().document().name, "Old");
-    assert_ne!(page_name(&restored), "Edited", "the old log isn't replayed past its snapshot");
+    assert_eq!(page_name(&restored), "Edited", "the old log is put back, with every saved edit");
+    assert!(!folder.join(LOG_REPLACED).exists() && !disk::temp_of(&folder.join(SNAPSHOT)).exists());
 }

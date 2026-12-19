@@ -52,7 +52,7 @@ use sha2::{Digest, Sha256};
 use crate::abuse::{Abuse, AbuseConfig, Action};
 use crate::codes::{self, Sealed};
 use crate::directory::{Directory, DirectoryConfig};
-use crate::disk::{self, ACTIONS, ASSET_ACTIONS, LIBRARY, LINKS, LOG, LOG_HEADER, META, SNAPSHOT, USAGE};
+use crate::disk::{self, ACTIONS, ASSET_ACTIONS, LIBRARY, LINKS, LOG, LOG_HEADER, LOG_REPLACED, META, SNAPSHOT, USAGE};
 
 mod backend;
 mod files;
@@ -627,6 +627,20 @@ impl Store {
     /// A file folder's description and links, after checking its snapshot and log. Leftover
     /// temporary files (writes cut short) are removed.
     fn check(&self, path: &Path) -> Result<Entry, String> {
+        // A replace cut short: its new snapshot still aside means it didn't finish, so the old log
+        // goes back; otherwise the new snapshot is in place and the old log is done with.
+        let old_log = path.join(LOG_REPLACED);
+        if old_log.exists() {
+            if disk::temp_of(&path.join(SNAPSHOT)).exists() {
+                fs::rename(&old_log, path.join(LOG)).map_err(|e| format!("couldn't undo a replace cut short ({e})"))?;
+                // Still there when the log never started over (a rename onto the same file).
+                disk::remove_stale(&old_log);
+                disk::sync_dir(Some(path));
+                log::info!("file at {}: a replace was cut short; it opens as it was", path.display());
+            } else {
+                disk::remove_stale(&old_log);
+            }
+        }
         for name in [SNAPSHOT, LOG, META, LINKS, USAGE, ACTIONS, ASSET_ACTIONS] {
             disk::remove_stale(&disk::temp_of(&path.join(name)));
         }

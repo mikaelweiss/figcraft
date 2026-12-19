@@ -1,8 +1,8 @@
 use super::{
     Access, Action, AdminReply, BLOCKED, Change, Document, Entry, FILES, FileInfo, FileRow, HostInfo, Instant, IpAddr, KEY_ONLY, LINKS, LOG,
-    LOG_HEADER, MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR, Parked,
-    REPORTS, Replica, ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks, ip_key,
-    new_link, now, same_secret, token, write_json,
+    LOG_HEADER, LOG_REPLACED, MAX_BLOCKED, MAX_OWNED, MAX_PARKED, MAX_PARKED_BYTES, MAX_REPORTS, META, Meta, NewLink, OpenFile, OwnedFile, PARK_FOR,
+    Parked, REPORTS, Replica, ReportInfo, SNAPSHOT, SWEEP_EVERY, Server, Store, TOUCH_EVERY, clean_name, clean_reason, disk, fs, hash, ip_blocks,
+    ip_key, new_link, now, same_secret, token, write_json,
 };
 
 impl Store {
@@ -215,16 +215,34 @@ impl Store {
             None => {}
         }
         let bytes = self.new_snapshot(doc, generation).map_err(kept)?;
-        // The empty log first: cut short before the snapshot, the old snapshot opens alone (the
-        // new log's generation isn't its own), and no old edit is ever replayed onto the new
-        // document. Written over by rename, a failed write leaves the old log as it was.
-        disk::write_atomic(&dir.join(LOG), &disk::log_header(generation)).map_err(|e| kept(format!("couldn't replace the file: {e}")))?;
-        // From here the open session's log is no longer the file's: it is let go whatever follows.
+        // Every step but the last can be undone: the new snapshot is written aside, and the old
+        // log kept under another name until the new snapshot is in place. A failure puts the old
+        // log back; a crash part way is undone when the server starts (see `Store::check`).
+        let (snap, log, old_log) = (dir.join(SNAPSHOT), dir.join(LOG), dir.join(LOG_REPLACED));
+        let failed = |e: std::io::Error| format!("couldn't replace the file: {e}");
+        disk::remove_stale(&old_log);
+        if let Err(e) = disk::stage(&snap, &bytes) {
+            disk::remove_stale(&disk::temp_of(&snap));
+            return Err(kept(failed(e)));
+        }
+        let had_log = match fs::hard_link(&log, &old_log) {
+            Ok(()) => true,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => {
+                disk::remove_stale(&disk::temp_of(&snap));
+                return Err(kept(failed(e)));
+            }
+        };
+        // The empty log before the snapshot, so no old edit is ever replayed onto the new document.
+        if let Err(e) = disk::write_atomic(&log, &disk::log_header(generation)).and_then(|()| disk::commit_staged(&snap)) {
+            return Err(undo_replace(&dir, had_log, failed(e)));
+        }
+        disk::remove_stale(&old_log);
+        // The open session's log is no longer the file's: it is let go.
         self.cut_short.retain(|f| f != file);
         let t = now();
         let e = self.entry(file).map_err(|why| (why, true))?;
         (e.log, e.parked) = (None, None);
-        disk::write_atomic(&dir.join(SNAPSHOT), &bytes).map_err(|err| (format!("couldn't replace the file: {err}"), true))?;
         e.bytes = (bytes.len() + LOG_HEADER) as u64;
         e.meta.seq = 0;
         e.meta.updated = t;
@@ -492,5 +510,31 @@ impl Store {
         write_json(&self.root.join(REPORTS), &self.reports).map_err(|e| format!("couldn't keep the report: {e}"))?;
         log::info!("event=report file={file} ip={ip}");
         Ok(())
+    }
+}
+
+/// Undo a replace that failed after the log in `dir` started over: the old log is put back (or,
+/// when the file had none, the new one removed) and the new snapshot dropped. `Err` keeps `why`,
+/// and says the open session must be let go only when the old log couldn't be put back; the new
+/// snapshot then stays aside, so the next start finishes undoing it.
+fn undo_replace(dir: &std::path::Path, had_log: bool, why: String) -> (String, bool) {
+    let (log, snap) = (dir.join(LOG), dir.join(SNAPSHOT));
+    let restored = if had_log {
+        fs::rename(dir.join(LOG_REPLACED), &log)
+    } else {
+        fs::remove_file(&log).or_else(|e| if e.kind() == std::io::ErrorKind::NotFound { Ok(()) } else { Err(e) })
+    };
+    match restored {
+        Ok(()) => {
+            // A rename onto another name for the same file (the log never started over) leaves both.
+            disk::remove_stale(&dir.join(LOG_REPLACED));
+            disk::sync_dir(Some(dir));
+            disk::remove_stale(&disk::temp_of(&snap));
+            (why, false)
+        }
+        Err(e) => {
+            log::warn!("can't undo replacing the file at {}: {e}", dir.display());
+            (why, true)
+        }
     }
 }

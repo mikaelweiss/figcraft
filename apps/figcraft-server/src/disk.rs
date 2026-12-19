@@ -23,6 +23,8 @@ use figcraft_collab::{Accepted, BranchStatus, Change, Journal, SessionState, Sha
 
 pub const SNAPSHOT: &str = "snapshot.bin";
 pub const LOG: &str = "log.bin";
+/// The log a replace started over, kept until the new snapshot is in place.
+pub const LOG_REPLACED: &str = "log.bin.replaced";
 pub const META: &str = "meta.json";
 pub const LINKS: &str = "links.json";
 pub const LIBRARY: &str = "library.bin";
@@ -68,25 +70,37 @@ pub fn write_atomic_private(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 fn write_atomic_as(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
-    let tmp = temp_of(path);
-    {
-        let mut o = fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        if private {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        #[cfg(not(unix))]
-        let _ = private;
-        let mut f = o.open(&tmp)?;
-        counted(true);
-        f.write_all(bytes)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)?;
+    stage_as(path, bytes, private)?;
+    commit_staged(path)
+}
+
+/// Write `bytes` as `path`'s next version without putting it in place yet: [`commit_staged`]
+/// does that, by a rename that can't leave a half-written `path`.
+pub fn stage(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage_as(path, bytes, false)
+}
+
+/// Put the version [`stage`]d for `path` in place.
+pub fn commit_staged(path: &Path) -> io::Result<()> {
+    fs::rename(temp_of(path), path)?;
     sync_dir(path.parent());
     Ok(())
+}
+
+fn stage_as(path: &Path, bytes: &[u8], private: bool) -> io::Result<()> {
+    let mut o = fs::OpenOptions::new();
+    o.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    if private {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.mode(0o600);
+    }
+    #[cfg(not(unix))]
+    let _ = private;
+    let mut f = o.open(temp_of(path))?;
+    counted(true);
+    f.write_all(bytes)?;
+    f.sync_all()
 }
 
 /// Make a rename in `dir` durable (directories can't be opened for that on Windows).
