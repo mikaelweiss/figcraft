@@ -13,11 +13,14 @@ pub struct Handled {
     pub removed: Option<String>,
     /// An address was blocked ([`ip_key`]): its connections are dropped.
     pub blocked: Option<IpAddr>,
+    /// A file's document was replaced in place: its open session (if any) is closed without
+    /// saving and whoever is in it reconnects, with the same link, to the new document.
+    pub replaced: Option<String>,
 }
 
 impl From<AdminReply> for Handled {
     fn from(reply: AdminReply) -> Self {
-        Self { reply, revoked: Vec::new(), removed: None, blocked: None }
+        Self { reply, revoked: Vec::new(), removed: None, blocked: None, replaced: None }
     }
 }
 

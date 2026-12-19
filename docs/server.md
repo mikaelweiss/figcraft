@@ -469,6 +469,10 @@ it over the same port with the server key (so a revoked link's users are disconn
 otherwise it changes the directory itself. A new link is shown only when it is made: the server
 keeps only a hash of its token, so a lost link can't be recovered (revoke it and make another).
 Publishing makes an edit link and a view link labelled `Published (edit)` and `Published (view)`.
+A tool that keeps a file's contents elsewhere (a `.figcraft` file it republishes, say) replaces
+them in place with the managing request `Admin replace {file, name?, snapshot}`: the file keeps its
+id and every link, and everyone in it reconnects with their link to the new contents. A replace
+that fails, or is cut short by a crash, leaves the file as it was, with every saved edit: try it again.
 
 ## Configuration
 

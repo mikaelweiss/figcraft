@@ -293,6 +293,12 @@ fn samples() -> (Vec<ClientMsg>, Vec<ServerMsg>) {
         ClientMsg::Admin(Admin::Blocked),
         ClientMsg::Admin(Admin::RemovePeer { file: "f".into(), client: 7 }),
         ClientMsg::Admin(Admin::CreateExpiringLink { file: "f".into(), access: Access::Comment, label: "Client".into(), expires: 1_800_000_000 }),
+        ClientMsg::Admin(Admin::Replace {
+            file: "f".into(),
+            name: Some("Café 3".into()),
+            snapshot: Replica::new(Document::new("Up")).snapshot().unwrap(),
+        }),
+        ClientMsg::Admin(Admin::Replace { file: "f".into(), name: None, snapshot: Vec::new() }),
         ClientMsg::Report { reason: "Spam ☕".into() },
     ];
     let snapshot = Replica::new(Document::new("Snap")).snapshot().unwrap();
@@ -555,4 +561,18 @@ fn older_library_messages_keep_their_encoding() {
     assert_eq!(body(encode(&LibraryReply::Failed { reason: "x".into() }).unwrap()), [6, 1, b'x']);
     let usage = FileUsage { usage: Usage { file: "A".into(), components: vec![(NodeId(7), 2)] }, updated: 3 };
     assert_eq!(body(encode(&usage).unwrap()), [1, b'A', 1, 7, 2, 3]);
+}
+
+/// `Admin::Replace` came after every other managing request: those keep their bytes, so older
+/// servers and clients (and the Go client's hand-written tags) read them as before, and an older
+/// server meets the new request as one tag past the last it knows.
+#[test]
+fn older_admin_requests_keep_their_encoding() {
+    let body = |a: Admin| encode(&a).unwrap()[1..].to_vec();
+    assert_eq!(body(Admin::Files), [1]);
+    assert_eq!(body(Admin::Remove { file: "f".into() }), [5, 1, b'f']);
+    let web = body(Admin::Web);
+    let replace = body(Admin::Replace { file: "f".into(), name: None, snapshot: Vec::new() });
+    assert_eq!(web, [17]);
+    assert!(replace[0] > web[0], "Replace is appended after Web: {replace:?}");
 }

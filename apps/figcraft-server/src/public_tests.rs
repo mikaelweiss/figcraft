@@ -570,6 +570,9 @@ fn open_connections_never_reach_what_needs_the_key() {
         Admin::Revoke { file: other.clone(), link: "x".into() },
         Admin::Rename { file: other.clone(), name: "Taken".into() },
         Admin::Remove { file: other.clone() },
+        // Replacing a document needs the key, even the owner's own file.
+        Admin::Replace { file: other.clone(), name: None, snapshot: snapshot("Taken") },
+        Admin::Replace { file: mine.id.clone(), name: None, snapshot: snapshot("Taken") },
     ];
     // Without a token, and with the token of another file: every one is refused.
     for (file, token) in [("", ""), (mine.id.as_str(), owner.as_str())] {
