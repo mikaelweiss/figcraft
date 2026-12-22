@@ -9,7 +9,7 @@ use super::edit::{roots, z_sorted};
 use super::{CommandSpec, ok};
 use crate::components::{
     OVERRIDE_GROUPS, PROP_BINDING, SLOT, copy_group, create_instance, create_instance_at, default_props, default_variant, exposed_copies,
-    find_variant, inside_instance, instances_of, is_slot, keep_text_overrides, malformed_variants, owning_component, owning_instance,
+    find_variant_keeping, inside_instance, instances_of, is_slot, keep_text_overrides, malformed_variants, owning_component, owning_instance,
     prop_default_value, rebase_instance, root_instance, set_boolean_default, set_value_default, slot_edited, slot_name, slots_of, takes_value,
     unlink_layers, variant_conflicts, variant_name, variant_options, variant_props, variant_set,
 };
@@ -22,7 +22,9 @@ mod library_main_tests;
 mod props;
 mod variants;
 
-use instance::{detach, make_slot, push_changes, remove_slot, reset_instance, reset_override, reset_slot, restore_main, slot_insert, swap};
+use instance::{
+    clear_slot, detach, make_slot, push_changes, remove_slot, reset_instance, reset_override, reset_slot, restore_main, slot_insert, swap,
+};
 pub(crate) use instance::{swap_at, swap_instance};
 pub use props::check_prop_binding;
 use props::{add_prop, bind_prop, delete_prop, edit_prop, set_props};
@@ -85,7 +87,7 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!(
             "component.combineVariants",
             "Combine as variants",
-            "{ids? (main components; none already a variant, a library copy or inside an instance)}  (wraps them in a new component set; names without `=` become \"Property 1=Default\", \"Property 1=VariantN\")",
+            "{ids? (main components; none already a variant, a library copy or inside an instance)}  (wraps them in a new component set; two or more names that all hold `/` and no `=` give a set named after their shared first segment, each later segment a variant value: \"Chip/Small/Quiet\" becomes \"Property 1=Small, Property 2=Quiet\"; the set name may hold `,`, but when a value holds `,` or the names have different numbers of segments, they fall back like other names without `=`: \"Property 1=Default\", \"Property 1=VariantN\"; generated property names skip names the components' properties already use)",
             true,
             combine
         ),
@@ -179,6 +181,13 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id? (a slot inside an instance, or the instance with `slot`), slot?}  (back to the main's default content)",
             true,
             reset_slot
+        ),
+        spec!(
+            "instance.clearSlot",
+            "Clear slot",
+            "{id? (a slot inside an instance, or the instance with `slot`), slot?}  (leaves it empty on purpose; instance.resetSlot brings back the main's default content) → {id, changed}",
+            true,
+            clear_slot
         ),
         spec!(
             "component.hideWhenPublishing",
