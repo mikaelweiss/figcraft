@@ -30,7 +30,7 @@ impl Store {
             Ok(()) => {
                 let mut revoked = vec![(file.clone(), link)];
                 revoked.extend(self.team_unshared(&file).into_iter().map(|l| (file.clone(), l)));
-                Handled { reply: AdminReply::Done, revoked, removed: None, blocked: None }
+                Handled { reply: AdminReply::Done, revoked, removed: None, blocked: None, replaced: None }
             }
             Err(reason) => AdminReply::Failed { reason }.into(),
         }
@@ -268,7 +268,7 @@ impl Backend for Store {
             Admin::Listing => AdminReply::Listing(self.listing(open)).into(),
             Admin::Reports => AdminReply::Reports(self.reports.clone()).into(),
             Admin::Block { ip } => match self.block(&ip, true) {
-                Ok(ip) => Handled { reply: AdminReply::Done, revoked: Vec::new(), removed: None, blocked: Some(ip) },
+                Ok(ip) => Handled { reply: AdminReply::Done, revoked: Vec::new(), removed: None, blocked: Some(ip), replaced: None },
                 Err(e) => failed(e),
             },
             Admin::Unblock { ip } => self.block(&ip, false).map_or_else(failed, |_| AdminReply::Done.into()),
@@ -279,6 +279,15 @@ impl Backend for Store {
             Admin::Web => AdminReply::Web { web: self.cfg.hosting.web.clone() }.into(),
             // The hub removes people itself (it knows who is connected); it never asks the store.
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
+            // Its open session is closed whenever the store let it go, so everyone in it
+            // reconnects to what is on disk.
+            Admin::Replace { file, name, snapshot } => {
+                let (reply, reset) = match self.replace(&file, name.as_deref(), &snapshot) {
+                    Ok(()) => (AdminReply::Done, true),
+                    Err((reason, reset)) => (AdminReply::Failed { reason }, reset),
+                };
+                Handled { reply, revoked: Vec::new(), removed: None, blocked: None, replaced: reset.then_some(file) }
+            }
             Admin::Remove { file } => {
                 if !self.files.contains_key(&file) {
                     return failed("this file isn't on the server (it may have been removed)".into());
@@ -287,7 +296,7 @@ impl Backend for Store {
                     Ok(()) => AdminReply::Done,
                     Err(reason) => AdminReply::Failed { reason },
                 };
-                Handled { reply, revoked: Vec::new(), removed: Some(file), blocked: None }
+                Handled { reply, revoked: Vec::new(), removed: Some(file), blocked: None, replaced: None }
             }
         }
     }

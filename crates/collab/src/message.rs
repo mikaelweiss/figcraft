@@ -829,6 +829,12 @@ pub enum Admin {
     /// served ([`AdminReply::Web`]), the page an embed code points at. Servers older than this
     /// request can't read it.
     Web,
+    /// With the server key: replace the document of `file` with `snapshot` (as
+    /// [`Publish`](Self::Publish) takes it) in place. Its id, its links (their tokens keep
+    /// working), its owner token and its team library stay; its name on the server changes when
+    /// `name` is given. Whoever is in it is disconnected to reconnect with the same link, and
+    /// loads the new document whole. Servers older than this request can't read it.
+    Replace { file: String, name: Option<String>, snapshot: Vec<Change> },
 }
 
 impl Admin {

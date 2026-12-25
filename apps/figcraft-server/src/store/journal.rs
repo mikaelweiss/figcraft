@@ -52,6 +52,8 @@ impl Store {
             return Ok(server);
         }
         let dir = self.dir(file);
+        // A replace whose undo failed left the old log aside: it goes back before anything is read.
+        super::finish_replace(&dir)?;
         let (generation, state) = disk::decode_snapshot(&disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap())?)?;
         let mut server = Server::restore(state, "", self.cfg.core).map_err(|e| format!("the snapshot can't be used: {e}"))?;
         let mut issues = Vec::new();
