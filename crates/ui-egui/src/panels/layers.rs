@@ -136,7 +136,7 @@ pub fn rail(app: &mut FigApp, ui: &mut Ui) -> bool {
         let hit = Rect::from_min_max(pos2(r.min.x, y), pos2(r.max.x, y + 56.0));
         let resp = ui.interact(hit, ui.scope_id().with(("rail", label)), Sense::click()).tip(label);
         focused |= resp.has_focus();
-        let active = tab.is_some_and(|tb| tb == app.ui.left_tab && !app.ui.left_collapsed && !app.ui.versions.open);
+        let active = tab.is_some_and(|tb| tb == app.ui.left_tab && app.ui.left_in_place() && !app.ui.versions.open);
         if tab.is_some() {
             a11y::tab(&resp, label, active);
         }
@@ -681,7 +681,7 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
 /// clicked last, and the list is still on screen.
 pub(crate) fn pages_have_keyboard(app: &FigApp) -> bool {
     let Ok(ds) = app.session.ds() else { return false };
-    app.ui.pages_focus == Some(ds.uid) && app.ui.pages_open && !app.ui.left_collapsed && !ds.view.ui_hidden && app.ui.left_tab == LeftTab::File
+    app.ui.pages_focus == Some(ds.uid) && app.ui.pages_open && app.ui.left_in_place() && !ds.view.ui_hidden && app.ui.left_tab == LeftTab::File
 }
 
 /// Delete `page` (no confirmation: Undo brings it back) and say so.

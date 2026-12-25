@@ -31,6 +31,8 @@ const CLOSE_ICON: f32 = 12.0;
 /// Room kept for a tab's live mark.
 const LIVE_MARK_WIDTH: f32 = 26.0;
 const OPEN_TIME: f64 = 0.18;
+/// The gap between the page switcher and the bell.
+const PAGE_GAP: f32 = 8.0;
 
 /// Which tabs were open last frame and when the newly opened ones appeared. It is updated in place
 /// in egui's memory; it only allocates when the set of tabs changes.
@@ -155,7 +157,13 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
             })
             .collect();
         // Leave the new-tab button, bell, theme toggle, window controls and a draggable gap free.
-        let room = (rect.max.x - end_w - 70.0 - x - 34.0 - BELL_ROOM).max(0.0);
+        let free = rect.max.x - end_w - 70.0 - x - 34.0 - BELL_ROOM;
+        // The open page's switcher, before the bell, only while a tab at its least width and the
+        // overflow chevron still fit beside it (else the pill would cover the new-tab button).
+        let page_room =
+            Some(crate::page_switcher::room(app, ui, rect.width(), PAGE_GAP)).filter(|r| free - r >= MIN_TAB_WIDTH + OVERFLOW_WIDTH).unwrap_or(0.0);
+        app.ui.page_room = page_room;
+        let room = (free - page_room).max(0.0);
         let present_pref: Vec<f32> = app.ui.presents.iter().map(present_tab_width).collect();
         let present_on = app.ui.present.as_ref().and(app.ui.present_active);
         let active_present = present_on.and_then(|id| app.ui.presents.iter().position(|p| p.id == id));
@@ -316,7 +324,10 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
             to_present = present_overflow_menu(app, &resp, present_on).or(to_present);
             x += OVERFLOW_WIDTH;
         }
-        strip_end(app, ui, &t, rect, x, end_w);
+        strip_end(app, ui, &t, rect, x, (end_w, page_room));
+        // Its end PAGE_GAP before the bell's button (`strip_end`); nothing when it has no room.
+        let at = rect.max.x - end_w - 26.0 - BELL_ROOM - BAR_BUTTON / 2.0 - page_room;
+        crate::page_switcher::show(app, ui, rect, (at, page_room), rtl);
         if let Some(i) = switch {
             pause_present(app);
             app.run("doc.switch", json!({"index": i}));
@@ -357,7 +368,8 @@ pub fn tab_bar(app: &mut FigApp, ui: &mut Ui) {
 /// The new-tab button at `x` after the last tab, the bell and the theme toggle at the strip's end
 /// (`end_w` from the bar's edge, for the window buttons), and the draggable gap between them; all
 /// laid out from the strip's start and mirrored across the bar `rect` in a right-to-left window.
-fn strip_end(app: &mut FigApp, ui: &mut Ui, t: &Tokens, rect: Rect, x: f32, end_w: f32) {
+/// `page_room` is kept free before the bell for the page switcher.
+fn strip_end(app: &mut FigApp, ui: &mut Ui, t: &Tokens, rect: Rect, x: f32, (end_w, page_room): (f32, f32)) {
     let rtl = app.ui.mirrored;
     let flip = |r: Rect| crate::widgets::flip_rect(rtl, rect, r);
     let nr = flip(Rect::from_center_size(pos2(x + 22.0, rect.center().y), Vec2::splat(BAR_BUTTON)));
@@ -377,7 +389,8 @@ fn strip_end(app: &mut FigApp, ui: &mut Ui, t: &Tokens, rect: Rect, x: f32, end_
     let bell_at = pos2(fx(fx(theme_r.center().x) - BELL_ROOM), theme_r.center().y);
     let bell_r = crate::notices::bell(app, ui, t, bell_at, BAR_BUTTON, BAR_ICON);
     if app.ui.title_bar != TitleBar::Native {
-        let (from, to) = if rtl { (bell_r.max.x, nr.min.x) } else { (nr.max.x, bell_r.min.x) };
+        // Up to the page switcher (`page_room` before the bell) when it shows.
+        let (from, to) = if rtl { (bell_r.max.x + page_room, nr.min.x) } else { (nr.max.x, bell_r.min.x - page_room) };
         drag_free_space(ui, rect, from, to);
     }
 }

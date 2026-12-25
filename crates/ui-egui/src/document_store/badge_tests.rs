@@ -72,7 +72,7 @@ fn clicked<T>(label: &str, mut show: impl FnMut(&egui::Context) -> T) -> T {
 fn a_conflict_asks_what_to_do_and_can_be_asked_again() {
     assert_eq!(clicked("Download a copy", |ctx| conflict_question(ctx, Conflict::Changed)), Some(ConflictAnswer::Download));
     assert_eq!(clicked("Load the stored version", |ctx| conflict_question(ctx, Conflict::Changed)), Some(ConflictAnswer::Reload));
-    assert!(clicked("Not saved: changed in another tab", |ctx| save_state_badge(ctx, SaveState::Conflict(Conflict::Changed), false)));
+    assert!(clicked("Not saved: changed in another tab", |ctx| save_state_badge(ctx, SaveState::Conflict(Conflict::Changed), false, 0.0)));
 }
 
 #[test]

@@ -418,7 +418,9 @@ fn pages_search_filters_page_names_case_insensitively() {
     u.app.ui.page_search = true;
     u.app.ui.page_filter = "COMPON".into();
     let shapes = u.frame_output(vec![]).shapes;
-    let text = crate::live_tests::texts(&crate::live_tests::flat(&shapes));
+    // In the pages list, under the tab strip (whose page switcher names the open page).
+    let text: Vec<_> =
+        crate::live_tests::texts(&crate::live_tests::flat(&shapes)).into_iter().filter(|(_, at, _)| at.y > crate::tabs::HEIGHT).collect();
     assert!(text.iter().any(|(label, _, _)| label == "Components"), "the matching page remains visible");
     assert!(!text.iter().any(|(label, _, _)| label == "Library"), "nonmatching pages are filtered out");
 

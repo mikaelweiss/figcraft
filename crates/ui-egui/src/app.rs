@@ -447,8 +447,13 @@ impl FigApp {
         let right_minimized = minimized && self.session.selection().is_empty();
         let mobile = self.ui.mobile_panel.filter(|_| narrow);
         self.ui.narrow = narrow;
+        // Wanted: shown unless closed on its own or left out for a crowded window.
+        let right_wanted = self.right_panel_shown(hidden) && !narrow && !right_minimized;
+        let right_docks = self.dock_right(ui.available_width(), !hidden && !minimized && !narrow, right_wanted);
+        self.ui.right_held = !narrow && !right_wanted;
         // A narrow window shows the right panel when its button asks for it, a board's too.
-        let right_open = (self.right_panel_shown(hidden) && !narrow && !right_minimized) || mobile == Some(MobilePanel::Right);
+        let right_open = right_docks || mobile == Some(MobilePanel::Right);
+        self.ui.right_shown = right_open;
         // A field left for the canvas commits as the panels draw, before the canvas takes the press.
         canvas::release_fields_for_press(&ctx);
         // A highlighted fill, stroke or effect row goes with the panel it's in, before it draws.
@@ -487,7 +492,9 @@ impl FigApp {
                 });
         }
         // The panels are as wide as asked, less in a window too small for them and the canvas.
-        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { !self.ui.left_collapsed };
+        // In a crowded window the left panel waits while the right one has the turn.
+        let left_open = !hidden && !minimized && if narrow { mobile == Some(MobilePanel::Left) } else { self.ui.left_in_place() };
+        (self.ui.left_shown, self.ui.left_held) = (left_open, hidden || minimized);
         // The buttons floating at the canvas's top left sit inside the corner the rulers leave, not
         // on them; a narrow window's strip beside the open panel grows by the left ruler to hold them.
         let ruler = self.ruler_inset();
@@ -591,6 +598,7 @@ impl FigApp {
             let x = if mirrored { ctx.content_rect().max.x - 40.0 } else { ctx.content_rect().min.x + ruler + 8.0 };
             self.expand_button(&ctx, egui::pos2(x, rows.min + ruler + 8.0));
         }
+        self.right_sidebar_button(&ctx, (right_wanted, right_open), ruler, rows.min);
         // The panels' edges, over the canvas and the panels (drawn after them: they take the press),
         // stopping above the toolbar where it reaches across one.
         for (name, x, shown, grows) in edges {

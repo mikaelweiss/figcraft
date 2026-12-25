@@ -164,7 +164,7 @@ in the table. `crates/ui-egui/src/shortcut_keys_tests.rs` drives the keys a look
 | Bound on other keys (documented conflict) | 1 | Run last plugin: the documentation also gives Ctrl+Alt+P to pixel preview on Windows; the plugin takes Ctrl+Alt+Shift+P there |
 | Missing | 0 | moving the rotation origin (Alt+R, `transform.rotationOrigin`) and placing an object with Enter after choosing its tool (`tool.place`) were the last two |
 | Documented keys a platform keeps | 2 | Ctrl+Space (Windows/Linux keyboard box selection) switches some CJK input methods; F6 goes to a browser's address bar in the web build |
-| Undocumented bindings pinned | 65 | of which Cmd/Ctrl+W, Cmd/Ctrl+N, Cmd/Ctrl+Shift+T and Ctrl+Tab are taken by browsers (web build) and Ctrl+Alt+T / Ctrl+Alt+L by some Linux desktops |
+| Undocumented bindings pinned | 67 | of which Cmd/Ctrl+W, Cmd/Ctrl+N, Cmd/Ctrl+Shift+T and Ctrl+Tab are taken by browsers (web build) and Ctrl+Alt+T / Ctrl+Alt+L by some Linux desktops |
 
 - **Newly bound:** A for the Frame tool, Shift+' for the pixel grid (Cmd+' kept: the articles
   disagree), Alt+Cmd+\ / Ctrl+Alt+\ for others' cursors (`view.multiplayerCursors`, new), Ctrl+F6
@@ -258,6 +258,7 @@ This audit records candidates for subsequent fixes; their behaviour is unchanged
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-24 | minor | Each sidebar on its own: `view.rightSidebar` (Alt+Shift+R, an X on the right sidebar, a button on the canvas to bring it back) and Alt+Shift+L for `view.leftSidebar`; the right sidebar closed this way stays closed while layers are selected, apart from Minimize. A window too small to dock both sidebars at their default width and keep 520 pt of canvas (`CANVAS_ROOM`, about 1050 pt and below) docks one at a time, the one opened last (the left at first); the other waits without being closed and docks again once the window is wider. Widening a panel never takes the other away. The tab strip shows the open page in a pill (left out where the strip has no room beside its tabs): hovering it lists the file's pages, and buttons beside it step to the previous and next page (PageUp / PageDown). Tests: `right_sidebar_tests`, `page_switcher_tests`, `shortcut_parity_tests::counts_match_the_docs` (67 pinned bindings). |
 | 2026-12-24 | minor | #3799: Shift+3 fits selected layers or the current page. The zoom menu and Actions offer the same command. |
 | 2026-12-18 | patch | #3801: Paste properties now works after copying layers with Cmd/Ctrl+C. |
 | 2026-12-14 | patch | #3620: small interface text looked jagged at 100% scale, most of all light text on the dark theme. Each letter was drawn at one of four quarter-pixel offsets, so the same letter's stems were sharp in one place and smeared over two pixel columns in the next. Every glyph now starts on a whole pixel, so a letter looks the same wherever it falls and labels read evenly, in both themes (`theme::visuals`). Test: `theme::tests::a_letter_looks_the_same_wherever_it_falls_on_a_line`. |

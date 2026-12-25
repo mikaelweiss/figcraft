@@ -163,8 +163,9 @@ fn the_toolbar_runs_from_the_right_when_mirrored() {
     }
 }
 
-/// Between two open sidebars a canvas narrower than the toolbar doesn't shrink it: the pill keeps
-/// its width, reaching over the sidebars, and a tool drawn over a sidebar takes the click.
+/// Beside a docked sidebar a canvas narrower than the toolbar doesn't shrink it: the pill keeps its
+/// width, reaching over the sidebar, and a tool drawn over the sidebar takes the click. (A window
+/// without room for both sidebars and a canvas of `CANVAS_ROOM` docks one: here the left one.)
 #[test]
 fn the_toolbar_reaches_over_the_sidebars() {
     for mirrored in [false, true] {
@@ -177,30 +178,36 @@ fn the_toolbar_reaches_over_the_sidebars() {
         let labels = ["Move", "Frame", "Rectangle", "Pen", "Text", "Comment", "Actions", "Draw", "Design", "Inspect"];
         let xs = tool_xs(&mut u, &labels);
         let (first, last) = (xs.iter().copied().fold(f32::MAX, f32::min), xs.iter().copied().fold(f32::MIN, f32::max));
-        assert!(first < canvas.min.x && last > canvas.max.x, "mirrored: {mirrored}, tools {first}..{last} over the sidebars of {canvas:?}");
+        // The left sidebar is on the window's right when mirrored.
+        let over = if mirrored { last > canvas.max.x } else { first < canvas.min.x };
+        assert!(over, "mirrored: {mirrored}, tools {first}..{last} over the sidebar beside {canvas:?}");
         assert!(first > 0.0 && last < u.screen.x, "mirrored: {mirrored}, inside the window: {xs:?}");
         // A tool over a sidebar, not the canvas, is picked by a click.
         let (label, x) = labels
             .iter()
             .zip(&xs)
-            .find(|(l, x)| ["Frame", "Rectangle", "Pen", "Text"].contains(l) && !canvas.x_range().contains(**x))
+            .find(|(l, x)| ["Move", "Frame", "Rectangle", "Pen", "Text"].contains(l) && !canvas.x_range().contains(**x))
             .expect("a tool over a sidebar");
         let at = pos2(*x, bounds(&mut u, Role::Button, label).center().y);
+        // From the Pencil tool, which none of them is.
+        u.app.run("tool.pencil", json!({}));
+        u.frame(vec![]);
         u.button(at, true);
         u.button(at, false);
         u.frame(vec![]);
-        assert_ne!(u.app.session.tool.tool, figcraft_engine::ToolId::Move, "mirrored: {mirrored}, the click on {label} at {at:?} picked it");
+        assert_ne!(u.app.session.tool.tool, figcraft_engine::ToolId::Pencil, "mirrored: {mirrored}, the click on {label} at {at:?} picked it");
         // The sidebar's edge stops above the pill: a drag across the pill there sizes no sidebar.
         let widths = (u.app.ui.left_width, u.app.ui.right_width);
-        let edge = pos2(canvas.min.x, at.y);
-        u.drag_to(edge, edge + egui::vec2(40.0, 0.0));
-        u.button(edge + egui::vec2(40.0, 0.0), false);
+        let edge = pos2(if mirrored { canvas.max.x } else { canvas.min.x }, at.y);
+        let by = egui::vec2(if mirrored { -40.0 } else { 40.0 }, 0.0);
+        u.drag_to(edge, edge + by);
+        u.button(edge + by, false);
         u.frame(vec![]);
         assert_eq!((u.app.ui.left_width, u.app.ui.right_width), widths, "mirrored: {mirrored}, a drag on the pill at the edge");
     }
 }
 
-/// `s` in a window 800 wide with both sidebars open, where the toolbar reaches over the left one,
+/// `s` in a window 800 wide with the left sidebar docked, where the toolbar reaches over it,
 /// after `open` (a tab of the left sidebar); and what the toolbar covers.
 fn sidebar_under_the_toolbar(s: Session, open: impl FnOnce(&mut crate::FigApp)) -> (Ui, Rect) {
     let mut u = Ui::new(s);
@@ -371,7 +378,8 @@ fn leaving_vector_edit_keeps_the_sidebar_clear_of_the_wider_toolbar_at_once() {
         let shape = s.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 100, "height": 100})).unwrap()["id"].clone();
         s.execute("select.set", &json!({"ids": [shape]})).unwrap();
         let mut u = Ui::new(s);
-        u.screen = egui::vec2(960.0, 900.0);
+        // Both sidebars docked, with a canvas narrower than the main toolbar.
+        u.screen = egui::vec2(1060.0, 900.0);
         u.app.ui.left_tab = crate::LeftTab::Agent;
         u.app.run("vector.edit.begin", json!({"id": shape}));
         u.ctx.enable_accesskit();

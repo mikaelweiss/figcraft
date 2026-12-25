@@ -400,6 +400,27 @@ fn a_minimized_boards_top_right_pill_opens_its_panel() {
     }
 }
 
+/// A board's right sidebar closed on its own comes back from the top-right pill's Design panel
+/// button, minimized or not.
+#[test]
+fn a_boards_top_right_pill_opens_a_closed_right_sidebar() {
+    for minimized in [false, true] {
+        let mut u = board();
+        u.ctx.enable_accesskit();
+        u.app.run("view.design", json!({}));
+        u.frame(vec![]);
+        assert!(u.app.ui.right_panel_rect.is_some());
+        u.app.run("view.rightSidebar", json!({}));
+        u.app.run("view.minimize", json!({"on": minimized}));
+        u.frame(vec![]);
+        assert!(u.app.ui.right_panel_rect.is_none(), "minimized {minimized}: closed");
+        let design = top_pill_control(&mut u, "Design panel").center();
+        click(&mut u, design);
+        u.frame(vec![]);
+        assert!(u.app.ui.right_panel_rect.is_some(), "minimized {minimized}: the Design panel opens");
+    }
+}
+
 #[test]
 fn a_board_offers_share_in_its_top_right_pill_while_its_panel_is_hidden() {
     let mut u = board();

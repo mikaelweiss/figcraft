@@ -63,6 +63,8 @@ pub struct SavedWindow {
     pub left_tab: String,
     pub right_tab: String,
     pub left_collapsed: bool,
+    /// The right sidebar was closed on its own (`view.rightSidebar`), not by Minimize.
+    pub right_collapsed: bool,
     pub panel_widths: Option<[f32; 2]>,
     /// Its tab groups, which `tabs` name by their place here.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -212,6 +214,7 @@ impl SavedWindow {
             left_tab: text(v.get("leftTab"), 32).unwrap_or_default(),
             right_tab: text(v.get("rightTab"), 32).unwrap_or_default(),
             left_collapsed: flag("leftCollapsed"),
+            right_collapsed: flag("rightCollapsed"),
             panel_widths: numbers::<2>(v.get("panelWidths")).map(|w| w.map(|w| (w as f32).clamp(0.0, 10_000.0))),
             groups,
         })

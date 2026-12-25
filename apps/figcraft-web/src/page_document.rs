@@ -285,7 +285,7 @@ mod page {
             let mut held = self.0.borrow_mut();
             let kept = &mut *held;
             if let Some(state) = kept.autosave.state_in_front(&fig.session)
-                && save_state_badge(ctx, state, fig.ui.mirrored)
+                && save_state_badge(ctx, state, fig.ui.mirrored, fig.ui.page_room)
             {
                 kept.later = false;
             }

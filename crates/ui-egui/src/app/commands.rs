@@ -1,6 +1,6 @@
 use super::{
-    Done, FigApp, LeftTab, MobilePanel, NodeId, PANEL_DEFAULT, RightTab, Value, comments, dev_compare, dialogs, home, import_report, json, layers,
-    live, menus, missing_fonts, plugins_ui, present, tabs, updates_ui, versions,
+    Done, FigApp, LeftTab, NodeId, PANEL_DEFAULT, RightTab, Value, comments, dev_compare, dialogs, home, import_report, json, layers, live, menus,
+    missing_fonts, plugins_ui, present, tabs, updates_ui, versions,
 };
 
 use crate::i18n::tr_noop;
@@ -211,15 +211,13 @@ impl FigApp {
 
     /// The Design panel's Markdown field shown, with the keyboard in it.
     fn edit_document_source(&mut self) {
-        self.ui.right_tab = RightTab::Design;
+        // Its sidebar opens if it was closed, over the canvas in a narrow window.
+        self.ui.show_right_tab(RightTab::Design);
         // Boards hide the Design panel until asked for: the field is in it.
         self.ui.board_panel |= self.session.doc().is_ok_and(figcraft_engine::board::is_board);
-        // So does a hidden interface, and a narrow window until its button opens the panel.
+        // So does a hidden interface.
         if self.session.ds().is_ok_and(|d| d.view.ui_hidden) {
             self.run("view.toggleUi", json!({"on": false}));
-        }
-        if self.ui.narrow {
-            self.ui.mobile_panel = Some(MobilePanel::Right);
         }
         self.ui.focus_markdown = true;
     }
@@ -238,8 +236,9 @@ impl FigApp {
                 "dialog.createFromColor" => crate::sampled_color::request(self, &r.data),
                 "panel.shortcuts" => self.ui.shortcuts_panel = !self.ui.shortcuts_panel,
                 "palette.actions" => menus::toggle_palette(&mut self.ui),
-                "panel.design" if self.session.doc().is_ok_and(figcraft_engine::board::is_board) => self.ui.board_panel = !self.ui.board_panel,
-                "panel.design" => self.ui.right_tab = RightTab::Design,
+                "panel.design" if self.session.doc().is_ok_and(figcraft_engine::board::is_board) => self.ui.toggle_board_panel(),
+                // The Design and Prototype panels show their sidebar if it was closed.
+                "panel.design" => self.ui.show_right_tab(RightTab::Design),
                 "board.editText" => {
                     if let Some(id) = r.data.get("id").and_then(figcraft_engine::params::id_of)
                         && let Err(e) = figcraft_engine::board::edit_text(&mut self.session, id)
@@ -259,21 +258,15 @@ impl FigApp {
                         crate::variables_panel::replace(self, Some(next));
                     }
                 }
-                "panel.prototype" => self.ui.right_tab = RightTab::Prototype,
+                "panel.prototype" => self.ui.show_right_tab(RightTab::Prototype),
                 "panel.designPrototype" => {
                     self.ui.right_tab = if self.ui.right_tab == RightTab::Prototype { RightTab::Design } else { RightTab::Prototype };
                 }
                 "panel.devMode" => {
                     self.ui.right_tab = if self.ui.right_tab == RightTab::Inspect { RightTab::Design } else { RightTab::Inspect };
                 }
-                "panel.leftSidebar" => {
-                    let shown = if self.ui.narrow { self.ui.mobile_panel == Some(MobilePanel::Left) } else { !self.ui.left_collapsed };
-                    if shown {
-                        self.ui.close_left_panel();
-                    } else {
-                        self.ui.open_left_panel();
-                    }
-                }
+                "panel.leftSidebar" => self.ui.toggle_left_panel(),
+                "panel.rightSidebar" => self.ui.toggle_right_panel(),
                 "panel.widths" => {
                     let width = |k: &str| r.data.get(k).and_then(Value::as_f64).map(|w| w as f32);
                     let (left, right) = (width("left"), width("right"));
@@ -444,7 +437,7 @@ impl FigApp {
                     let shown =
                         |id| self.session.selection().contains(&id) && self.session.doc().is_ok_and(|d| d.node(id).is_some_and(|n| !n.is_page()));
                     if let Some(id) = r.data.get("id").and_then(figcraft_engine::params::id_of).filter(|id| shown(*id)) {
-                        self.ui.right_tab = RightTab::Inspect;
+                        self.ui.show_right_tab(RightTab::Inspect);
                         self.ui.dev.focus_new_note = Some(id);
                     }
                 }

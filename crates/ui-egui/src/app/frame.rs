@@ -402,10 +402,10 @@ impl FigApp {
                 ui.painter().rect(r, 8.0, fill, edge, egui::StrokeKind::Inside);
                 icons::paint(ui.painter(), r.shrink(10.0), icon, if open { t.accent_on } else { t.icon });
                 if resp.clicked() {
-                    if side == MobilePanel::Left && !open {
-                        self.ui.open_left_panel();
-                    } else {
-                        self.ui.mobile_panel = if open { None } else { Some(side) };
+                    match side {
+                        _ if open => self.ui.mobile_panel = None,
+                        MobilePanel::Left => self.ui.open_left_panel(),
+                        MobilePanel::Right => self.ui.open_right_panel(),
                     }
                 }
                 ui.add_space(4.0);
@@ -458,6 +458,43 @@ impl FigApp {
             icons::paint(ui.painter(), r.shrink(8.0), icons::Icon::Panels, t.icon);
             if resp.clicked() {
                 self.run("view.minimize", serde_json::json!({}));
+            }
+        });
+    }
+
+    /// Whether the right panel, `wanted` there, docks in a window `width` wide whose sidebars dock
+    /// beside the canvas (`docked`: not hidden, minimized or narrow). A window too small to dock
+    /// both and keep a canvas worth working on (beside the icon rail) docks one at a time: the one
+    /// opened last (`UiState::crowded_turn`; the left one at first, as opening a file shows), while
+    /// the other waits without being closed. The right panel closed on its own stays closed
+    /// whatever is selected, unlike a minimized one.
+    pub(super) fn dock_right(&mut self, width: f32, docked: bool, wanted: bool) -> bool {
+        let rail = if docked && !self.session.prefs.nav_bar_auto_hide { crate::layers::RAIL_WIDTH } else { 0.0 };
+        self.ui.crowded = !self.ui.narrow && crate::state::crowded(width - rail);
+        let left_takes_turn = docked && !self.ui.left_collapsed && self.ui.crowded_turn == MobilePanel::Left;
+        wanted && !self.ui.right_collapsed && !(self.ui.crowded && left_takes_turn)
+    }
+
+    /// The button that shows the right panel again while it is `wanted` but not `open` (closed with
+    /// `view.rightSidebar`, or left out of a crowded window): where the panel was, at the canvas's
+    /// top right (top left mirrored), inside the rulers' corner. A board's pill there has its own
+    /// Design panel button.
+    pub(super) fn right_sidebar_button(&mut self, ctx: &egui::Context, (wanted, open): (bool, bool), ruler: f32, top: f32) {
+        use a11y::Tip as _;
+        if !wanted || open || self.session.doc().is_ok_and(figcraft_engine::board::is_board) {
+            return;
+        }
+        let t = theme::Tokens::get(ctx);
+        let canvas = self.canvas.rect;
+        let x = if self.ui.mirrored { canvas.min.x + ruler + 8.0 } else { canvas.max.x - 40.0 };
+        let at = egui::pos2(x, top + ruler + 8.0);
+        egui::Area::new(egui::Id::unique("show_right_sidebar")).order(egui::Order::Middle).fixed_pos(at).show(ctx, |ui| {
+            let (r, resp) = ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::click());
+            let resp = resp.tip(crate::shortcuts::tip(i18n::tr("Show right sidebar"), "view.rightSidebar"));
+            ui.painter().rect(r, 8.0, if resp.hovered() { t.hover } else { t.panel }, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            icons::paint(ui.painter(), r.shrink(8.0), icons::Icon::Panels, t.icon);
+            if resp.clicked() {
+                self.run("view.rightSidebar", serde_json::json!({}));
             }
         });
     }

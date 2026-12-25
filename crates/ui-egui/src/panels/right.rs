@@ -181,7 +181,20 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
     let (top, _) = ui.allocate_exact_size(vec2(w, 48.0), Sense::hover());
     // As wide as its label needs (longer in some languages).
     let sw = share_width(ui);
-    let share = Rect::from_min_size(pos2(top.max.x - 14.0 - sw, top.center().y - 16.0), vec2(sw, 32.0));
+    // The panel's own close button at the bar's end: closed, it stays closed while layers are
+    // selected, until `view.rightSidebar` (its key, or the button on the canvas) shows it again.
+    let close = Rect::from_min_size(pos2(top.max.x - 8.0 - 24.0, top.center().y - 12.0), vec2(24.0, 24.0));
+    let cresp = ui
+        .interact(close, ui.scope_id().with("close_right_sidebar"), Sense::click())
+        .tip(crate::shortcuts::tip(tr("Hide right sidebar"), "view.rightSidebar"));
+    if cresp.hovered() {
+        ui.painter().rect_filled(close, CornerRadius::same(5), t.hover);
+    }
+    icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(close), Icon::Close, t.icon);
+    if cresp.clicked() {
+        app.run("view.rightSidebar", json!({}));
+    }
+    let share = Rect::from_min_size(pos2(close.min.x - 6.0 - sw, top.center().y - 16.0), vec2(sw, 32.0));
     share_button(app, ui, share);
     // Play presents; its chevron opens the play menu (present, or preview in a pane).
     let play = Rect::from_min_size(pos2(share.min.x - 50.0, top.center().y - 14.0), vec2(42.0, 28.0));

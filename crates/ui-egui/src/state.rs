@@ -59,6 +59,18 @@ pub enum MobilePanel {
 
 pub const CANVAS_MIN: f32 = 160.0;
 
+/// The canvas a window keeps with both sidebars docked beside it: with less, they take turns.
+pub const CANVAS_ROOM: f32 = 520.0;
+
+/// Whether docking both sidebars at their default width would leave the canvas less than
+/// [`CANVAS_ROOM`] of `avail` points (the window less the icon rail): then one docks at a time,
+/// the one opened last, so a window between [`NARROW_WIDTH`] and about 1050 points keeps a canvas
+/// worth working on. It goes by the window alone: widening a panel in a larger window narrows the
+/// canvas ([`fit_panels`]) but never takes the other panel away.
+pub fn crowded(avail: f32) -> bool {
+    avail - 2.0 * PANEL_DEFAULT < CANVAS_ROOM
+}
+
 /// The widths the side panels are drawn at in `avail` points (the window less the icon rail), from
 /// the widths asked for (none while a panel is closed, which takes no room): each within its
 /// limits, and narrower in a small window so the canvas keeps [`CANVAS_MIN`] (the right panel

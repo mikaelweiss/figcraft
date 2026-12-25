@@ -530,6 +530,13 @@ pub fn specs() -> Vec<CommandSpec> {
         spec!("view.devMode", "Developer Mode", "{}", false, |s, _| ui(s, "panel.devMode")),
         spec!("view.leftSidebar", "Show/Hide left sidebar", "{}", false, |s, _| ui(s, "panel.leftSidebar")),
         spec!(
+            "view.rightSidebar",
+            "Show/Hide right sidebar",
+            "{}  the Design panel's sidebar; closed, it stays closed while layers are selected until it is shown again",
+            false,
+            |s, _| ui(s, "panel.rightSidebar")
+        ),
+        spec!(
             "view.panelWidths",
             "Reset panel widths",
             "{left?, right? (the panels' widths in pixels, kept within their limits)}  without either, both go back to their default width (a double-click on a panel's edge does it for that panel)",

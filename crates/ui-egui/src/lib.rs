@@ -376,6 +376,8 @@ mod open_issues_tests;
 #[cfg(test)]
 mod padding_individual_tests;
 #[cfg(test)]
+mod page_switcher_tests;
+#[cfg(test)]
 mod page_variable_modes_tests;
 #[cfg(test)]
 mod pages_scroll_tests;
@@ -457,6 +459,8 @@ mod region_video_fill_tests;
 mod resources_tests;
 #[cfg(test)]
 mod restore_tests;
+#[cfg(test)]
+mod right_sidebar_tests;
 #[cfg(test)]
 mod sampled_color_tests;
 #[cfg(test)]
@@ -666,6 +670,7 @@ pub use home_projects::{ProjectsNotSaved, ProjectsNotice};
 mod app;
 mod clock;
 mod open;
+mod page_switcher;
 mod selection_cache;
 mod services;
 mod state;
@@ -680,7 +685,8 @@ pub use services::{
 };
 use services::{DialogDone, PickFuture, Picked, RepaintWaker};
 pub use state::{
-    AutoSaveEncoding, CANVAS_MIN, LEFT_PANEL, LeftTab, MobilePanel, NARROW_WIDTH, PANEL_DEFAULT, RIGHT_PANEL, RightTab, TitleBar, fit_panels,
+    AutoSaveEncoding, CANVAS_MIN, CANVAS_ROOM, LEFT_PANEL, LeftTab, MobilePanel, NARROW_WIDTH, PANEL_DEFAULT, RIGHT_PANEL, RightTab, TitleBar,
+    crowded, fit_panels,
 };
 
 /// A native dialog in flight. The app keeps working while it is open, so its result goes to the
@@ -697,16 +703,83 @@ struct PendingDialog {
 }
 
 impl UiState {
-    /// Opens the left panel; a narrow window shows it in place of the right one.
+    /// Opens the left panel; a narrow window shows it in place of the right one, and a window
+    /// without room for both beside the canvas docks it in place of the right one, which waits
+    /// (it isn't closed: it docks again in a wider window).
     pub fn open_left_panel(&mut self) {
         self.left_collapsed = false;
         self.mobile_panel = Some(MobilePanel::Left);
+        self.crowded_turn = MobilePanel::Left;
+    }
+
+    /// `view.leftSidebar`: closes the left panel if it showed at the last frame, else opens it.
+    /// While Hide UI or Minimize holds it back, only whether it is closed changes.
+    pub fn toggle_left_panel(&mut self) {
+        let shown = if self.narrow { self.mobile_panel == Some(MobilePanel::Left) } else { self.left_shown };
+        if shown {
+            self.close_left_panel();
+        } else if self.left_held {
+            self.left_collapsed = !self.left_collapsed;
+        } else {
+            self.open_left_panel();
+        }
     }
 
     /// Closes the left panel.
     pub fn close_left_panel(&mut self) {
         self.left_collapsed = true;
         if self.mobile_panel == Some(MobilePanel::Left) {
+            self.mobile_panel = None;
+        }
+    }
+
+    /// Opens the right panel; a narrow window shows it in place of the left one, and a window
+    /// without room for both beside the canvas docks it in place of the left one, which waits.
+    pub fn open_right_panel(&mut self) {
+        self.right_collapsed = false;
+        self.mobile_panel = Some(MobilePanel::Right);
+        self.crowded_turn = MobilePanel::Right;
+    }
+
+    /// Shows the right panel on `tab` (`view.design`, `view.prototype`), opening it if it was closed.
+    pub fn show_right_tab(&mut self, tab: RightTab) {
+        self.right_tab = tab;
+        self.open_right_panel();
+    }
+
+    /// `view.design` on a board: shows or hides its right panel. One asked for but closed on its
+    /// own, or waiting in a crowded window, comes back instead of going.
+    pub fn toggle_board_panel(&mut self) {
+        let waiting = !self.narrow && !self.right_shown && !self.right_held;
+        self.board_panel = !self.board_panel || waiting;
+        if self.board_panel && !self.narrow {
+            self.open_right_panel();
+        }
+    }
+
+    /// Whether the left panel has its place beside the canvas: not closed, nor waiting in a crowded
+    /// window while the right one has the turn.
+    pub fn left_in_place(&self) -> bool {
+        !self.left_collapsed && !(self.crowded && self.right_shown)
+    }
+
+    /// `view.rightSidebar`: closes the right panel if it showed at the last frame, else opens it.
+    /// While Hide UI or Minimize (with nothing selected) holds it back, only whether it is closed
+    /// changes: the left panel and a narrow window's panel are left alone.
+    pub fn toggle_right_panel(&mut self) {
+        if self.right_shown {
+            self.close_right_panel();
+        } else if self.right_held {
+            self.right_collapsed = !self.right_collapsed;
+        } else {
+            self.open_right_panel();
+        }
+    }
+
+    /// Closes the right panel until it is opened again: selecting layers doesn't bring it back.
+    pub fn close_right_panel(&mut self) {
+        self.right_collapsed = true;
+        if self.mobile_panel == Some(MobilePanel::Right) {
             self.mobile_panel = None;
         }
     }
@@ -944,6 +1017,28 @@ pub struct UiState {
     /// The Rename layers dialog (several layers), while open.
     pub batch_rename: Option<dialogs::BatchRenameUi>,
     pub left_collapsed: bool,
+    /// The right panel was closed on its own (`view.rightSidebar`, its X): it stays closed,
+    /// whatever is selected, until it is opened again. Minimize (`ui_minimized`) is apart from it.
+    pub right_collapsed: bool,
+    /// Docking both sidebars would leave the canvas too little room ([`crate::state::crowded`]),
+    /// at the last frame: only one docks, [`Self::crowded_turn`].
+    pub crowded: bool,
+    /// The sidebar opened last, which docks in a crowded window while the other waits. Not saved:
+    /// it is a turn, not a choice to close the other.
+    pub crowded_turn: MobilePanel,
+    /// The left panel showed at the last frame (docked, or over the canvas in a narrow window).
+    pub left_shown: bool,
+    /// The right panel showed at the last frame (docked, or over the canvas in a narrow window).
+    pub right_shown: bool,
+    /// Hide UI or Minimize held the left panel back at the last frame, whether or not it is closed.
+    pub left_held: bool,
+    /// Hide UI, Minimize with nothing selected, or a board without its panel held the right panel
+    /// back at the last frame, whether or not it is closed.
+    pub right_held: bool,
+    /// The tab strip's list of the open file's pages ([`page_switcher`]).
+    pub page_menu: page_switcher::Menu,
+    /// The room the page switcher took in the tab strip at the last frame, 0 while it isn't shown.
+    pub page_room: f32,
     /// The auto-hidden navigation bar shows over the layers panel (`view.autoHideNavBar`).
     pub nav_bar_out: bool,
     /// One of the shown navigation bar's controls has the keyboard: the bar stays out.
@@ -1158,6 +1253,15 @@ impl Default for UiState {
             find: None,
             batch_rename: None,
             left_collapsed: false,
+            right_collapsed: false,
+            crowded: false,
+            crowded_turn: MobilePanel::Left,
+            left_shown: false,
+            right_shown: false,
+            left_held: false,
+            right_held: false,
+            page_menu: Default::default(),
+            page_room: 0.0,
             nav_bar_out: false,
             nav_bar_focus: false,
             mobile_panel: None,

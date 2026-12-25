@@ -174,6 +174,8 @@ static ROWS: &[Row] = &[
     pin(View, "doc.previousTab", &["Ctrl+Shift+Tab"], &[]).reserved(BROWSER_TAB),
     pin(View, "view.prevPage", &["PageUp"], &[]),
     pin(View, "view.nextPage", &["PageDown"], &[]),
+    pin(View, "view.leftSidebar", &["Alt+Shift+L"], &[]),
+    pin(View, "view.rightSidebar", &["Alt+Shift+R"], &[]),
     // Zoom
     doc(Zoom, "Zoom in", &["Cmd+=", "Shift+="], &[], Bound("view.zoomIn"), "`+` with or without Cmd/Ctrl"),
     doc(Zoom, "Zoom out", &["Cmd+-", "-"], &[], Bound("view.zoomOut"), ""),
@@ -428,7 +430,7 @@ fn counts_match_the_docs() {
     let reserved = documented.iter().filter(|r| !r.reserved.is_empty()).count();
     let pinned = ROWS.len() - documented.len();
     // docs/ui-parity.md quotes these.
-    assert_eq!((documented.len(), bound, moved, missing, reserved, pinned), (138, 137, 1, 0, 2, 65));
+    assert_eq!((documented.len(), bound, moved, missing, reserved, pinned), (138, 137, 1, 0, 2, 67));
 }
 
 #[test]

@@ -81,6 +81,7 @@ fn a_saved_session_survives_the_preferences_file() {
                 left_tab: "assets".into(),
                 right_tab: "inspect".into(),
                 left_collapsed: true,
+                right_collapsed: true,
                 panel_widths: Some([300.0, 280.0]),
                 groups: vec![SavedGroup { name: "Work".into(), color: "red".into(), folded: true }],
             },

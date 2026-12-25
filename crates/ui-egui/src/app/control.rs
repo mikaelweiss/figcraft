@@ -110,6 +110,7 @@ impl FigApp {
         state["homeSearch"] = json!(self.ui.home_view.file_query);
         state["homeProjects"] = crate::home_projects::inspect(self);
         state["session"] = self.inspect_session();
+        state["panels"]["rightCollapsed"] = json!(self.ui.right_collapsed);
         state["panels"]["minimized"] = json!(self.session.ds().is_ok_and(|d| d.view.ui_minimized));
         state["navBar"] = json!({"autoHide": self.session.prefs.nav_bar_auto_hide, "out": self.ui.nav_bar_out});
         // Set apart from the literal above, which is at the macro recursion limit.

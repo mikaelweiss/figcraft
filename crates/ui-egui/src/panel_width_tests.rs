@@ -177,7 +177,10 @@ fn the_command_sets_and_resets_the_widths() {
     u.app.run("view.panelWidths", json!({"left": 320, "right": 400}));
     u.frame(vec![]);
     assert_eq!(widths(&u), (320.0, 400.0));
-    assert_eq!(u.app.inspect()["panels"], json!({"left": 320.0, "right": 400.0, "leftCollapsed": false, "minimized": false}));
+    assert_eq!(
+        u.app.inspect()["panels"],
+        json!({"left": 320.0, "right": 400.0, "leftCollapsed": false, "rightCollapsed": false, "minimized": false})
+    );
     u.app.run("view.panelWidths", json!({"left": 5000}));
     assert_eq!(widths(&u), (*LEFT_PANEL.end(), 400.0), "within its limits; the other panel as it was");
     for junk in [json!({"left": "wide"}), json!({"left": null, "right": null}), json!({})] {

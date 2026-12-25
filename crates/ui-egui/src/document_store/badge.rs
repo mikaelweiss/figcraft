@@ -31,13 +31,15 @@ pub(super) fn state_ink(t: &Tokens, state: SaveState) -> Color32 {
     text_ink(ink, t.tab_bar)
 }
 
-/// Show `state` in the tab strip's end. True when it was clicked, which only a conflict takes: the
+/// Show `state` in the tab strip's end, before the page switcher and the `page_room` it takes
+/// ([`crate::UiState::page_room`]). True when it was clicked, which only a conflict takes: the
 /// click brings back its question ([`conflict_question`]) that was put aside.
-pub fn save_state_badge(ctx: &egui::Context, state: SaveState, mirrored: bool) -> bool {
+pub fn save_state_badge(ctx: &egui::Context, state: SaveState, mirrored: bool, page_room: f32) -> bool {
     let t = Tokens::get(ctx);
     let text = state_text(state);
     let asks = matches!(state, SaveState::Conflict(_));
-    let (corner, x) = if mirrored { (Align2::LEFT_TOP, CORNER_ROOM) } else { (Align2::RIGHT_TOP, -CORNER_ROOM) };
+    let room = CORNER_ROOM + page_room;
+    let (corner, x) = if mirrored { (Align2::LEFT_TOP, room) } else { (Align2::RIGHT_TOP, -room) };
     let shown =
         Area::new(Id::unique("figcraft_document_save_state")).order(Order::Middle).anchor(corner, [x, 0.0]).interactable(asks).show(ctx, |ui| {
             ui.set_height(crate::tabs::HEIGHT);

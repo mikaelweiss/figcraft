@@ -357,6 +357,7 @@ fn panels(ui: &mut UiState, saved: &SavedWindow) {
         _ => RightTab::Design,
     };
     ui.left_collapsed = saved.left_collapsed;
+    ui.right_collapsed = saved.right_collapsed;
     if let Some([left, right]) = saved.panel_widths {
         let within = |w: f32, range: std::ops::RangeInclusive<f32>| w.clamp(*range.start(), *range.end());
         (ui.left_width, ui.right_width) = (within(left, crate::LEFT_PANEL), within(right, crate::RIGHT_PANEL));
@@ -384,6 +385,7 @@ pub(crate) fn snapshot(app: &FigApp) -> SavedSession {
             left_tab: left_id(ui.left_tab).into(),
             right_tab: right_id(ui.right_tab).into(),
             left_collapsed: ui.left_collapsed,
+            right_collapsed: ui.right_collapsed,
             panel_widths: Some([ui.left_width, ui.right_width]),
             groups,
         }
