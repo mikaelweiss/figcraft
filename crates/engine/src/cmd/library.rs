@@ -958,9 +958,9 @@ pub(crate) fn check_targets(doc: &Document, p: &Value) -> Result<Vec<String>> {
 /// those alone; else every library checked before too) → `{checking}`.
 pub(crate) fn check_links(s: &mut Session, links: &[String], only: bool) -> Result<Value> {
     let cmd = "library.check";
-    // Confined to automation roots, nothing is checked (#1095): say so, and don't remember the
-    // libraries as yours either.
-    if let (false, Some(why)) = (links.is_empty(), crate::file_access::network_refused()) {
+    // Confined to automation roots, a library on a server they don't allow isn't checked (#1095):
+    // say so, and remember none of the libraries as yours either.
+    if let Some(why) = links.iter().find_map(|l| s.library_refused(l)) {
         return Err(EngineError::Disabled(cmd.to_string(), why));
     }
     for l in links {

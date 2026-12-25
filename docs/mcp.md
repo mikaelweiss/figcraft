@@ -65,8 +65,8 @@ This is the same agent link every Craft app has (craft-libs `craft_automation::a
 With the Craft suite's `AI-MCP` flag on, the ArtCraft Launcher's *Settings › AI agents › Let AI agents
 use Craft apps* decides instead of the checkbox, and the page adds the folders agents may open
 from and save to, *When FigCraft is closed*, and *Servers agents can reach* (none by default: each
-entry is a `ws://` or `wss://` address with no query or key that agents may join and publish to, as
-`--automation-allow-server` allows below).
+entry is a `ws://` or `wss://` address with no query or key that agents may join, publish to and use
+team libraries on, as `--automation-allow-server` allows below).
 
 The older way still works for now: start FigCraft with `figcraft --control 7979` and register
 `figcraft-cli mcp --attach 7979` (deprecated, see the table below).
@@ -238,24 +238,37 @@ Each may be given more than once, as `--flag DIR` or `--flag=DIR`:
   path or as a link's target, since Windows trims it where it looks a name up.
 - **The network:** confined calls cannot reach a FigCraft or plugin server, except for
   `collab.join`, `collab.publish` and `collab.share` to a server explicitly allowed with
-  `--automation-allow-server` (below), and `collab.reconnect` of a session on such a server. Hosting a file (`collab.host`, `collab.share {via: "local"}`), team
-  libraries on a server (`library.check` refuses, and `library.updates` / `library.list` report the
-  refusal for each instead of the last version fetched), plugin directories and plugins' web requests remain refused with
+  `--automation-allow-server` (below), `collab.reconnect` of a session on such a server, and the
+  `library.*` commands that fetch team libraries on such a server. Hosting a file (`collab.host`,
+  `collab.share {via: "local"}`), team libraries on any other server (`library.add` and
+  `library.check` refuse, and `library.updates` / `library.list` report the refusal for each instead
+  of the last version fetched), publishing a library to a server (`library.publishToServer`), plugin
+  directories and plugins' web requests remain refused with
   `automation roots are set: commands don't reach the network …`. The app started with the flags
   confines its own window too, so its sharing is off as well, except on the servers its own
   `--automation-allow-server` flags name. One exception: a root on a network
   share (a UNC path such as `\\server\share\…`, or a mounted network drive) is still a root, so
   reading and writing inside it reaches that file server, and saving there sends the document to
   it. Give only roots you would let the agent's files go to.
-- **Joining and publishing on one approved server:** add one or more
+- **Joining, publishing and team libraries on one approved server:** add one or more
   `--automation-allow-server wss://figcraft.example.com/` flags. Each URL must be a `ws://` or
   `wss://` server address with no query or key. A join link, or the server address of
   `collab.publish {server}` and `collab.share {via: "online", server?}`, is accepted only when its
   parsed scheme, host and port match an allowed server and its path is within that server's path
-  prefix. These are the only newly permitted network operations. A server that takes files only
-  with its key gets it in the publish address (`wss://figcraft.example.com/?key=…`) or in `key`,
-  never in the allowlist. Hosting on this computer or the local network, team libraries and plugin
-  directories remain blocked. Without this flag the network remains blocked, as before.
+  prefix. A team library's share link is matched the same way: `library.add {path}` with a link on
+  an allowed server adds it, and `library.check`, `library.updates`, `library.list`,
+  `library.acceptUpdates`, `library.place`, `library.import` and the other `library.*` commands that
+  fetch a library reach that server, as does the background check for newer versions. These are the
+  only newly permitted network operations. A server that takes files only with its key gets it in
+  the publish address (`wss://figcraft.example.com/?key=…`) or in `key`, never in the allowlist.
+  Hosting on this computer or the local network, team libraries on other servers, publishing a
+  library (`library.publishToServer`) and plugin directories remain blocked. Without this flag the
+  network remains blocked, as before.
+
+  To build with a kit published on the same server, give the agent the library's share link (a view
+  link is enough): `library.add {path: "<view link>"}`, then place its components with
+  `library.place`. `library.check` asks the server for newer versions and `library.acceptUpdates`
+  takes them.
 
   A confined session publishes the document it has open, which it can only have opened from inside
   its read roots: `open_file`, then `collab.publish {server: "wss://figcraft.example.com/?key=…"}`,
