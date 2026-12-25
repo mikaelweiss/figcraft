@@ -736,8 +736,10 @@ pub fn popups(app: &mut FigApp, ctx: &egui::Context) {
     // Main menu.
     if app.ui.main_menu {
         let mut close = false;
+        // Under the button that opens it: the icon rail's, or the compact header's.
+        let top = if app.ui.compact.is_some() { crate::compact::HEIGHT + 4.0 } else { crate::tabs::HEIGHT + 48.0 };
         let area = egui::Area::new(main_menu_id())
-            .fixed_pos(pos2(8.0, crate::tabs::HEIGHT + 48.0))
+            .fixed_pos(pos2(8.0, top))
             .order(egui::Order::Foreground)
             .constrain_to(tree::vertical_bounds(ctx))
             .show(ctx, |ui| {

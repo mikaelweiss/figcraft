@@ -1,7 +1,7 @@
-//! `#join=`, `?control` and `?save=managed` in the page's URL, and the server the page names for
+//! `#join=`, `?control`, `?save=managed` and `?embed=aspen` in the page's URL, and the server the page names for
 //! itself.
 
-use crate::query::{confirms_saves, control, join_link, page_server};
+use crate::query::{AspenEmbed, aspen_embed, confirms_saves, control, join_link, page_server};
 
 #[test]
 fn join_takes_the_rest_of_the_fragment() {
@@ -95,4 +95,27 @@ fn confirmed_saves_are_opt_in() {
         assert!(!confirms_saves(search, None), "{search:?}");
     }
     assert!(!confirms_saves("?host=parent", Some("auto")));
+}
+
+#[test]
+fn only_embed_aspen_opts_in_to_the_compact_editor() {
+    for search in ["", "?", "?author=Ada", "?embed", "?embed=", "?embed=other", "?embed=aspen2", "?noembed=aspen"] {
+        assert_eq!(aspen_embed(search), None, "{search:?}");
+    }
+    assert_eq!(aspen_embed("?control&embed=aspen"), Some(AspenEmbed { author: None }));
+}
+
+#[test]
+fn the_author_is_unescaped_and_kept_to_a_names_length() {
+    let author = |value: &str| aspen_embed(&format!("?embed=aspen&author={value}")).unwrap().author;
+    assert_eq!(author("Ada").as_deref(), Some("Ada"));
+    assert_eq!(author("Ada%20Lovelace+%26%20Zo%C3%AB").as_deref(), Some("Ada Lovelace & Zoë"));
+    assert_eq!(author("100%").as_deref(), Some("100%"), "a stray % stays");
+    assert_eq!(author("%zz%F").as_deref(), Some("%zz%F"));
+    assert_eq!(author("A%FFb").as_deref(), Some("A\u{FFFD}b"), "not UTF-8");
+    for empty in ["", "%20+", "%00%0A"] {
+        assert_eq!(author(empty), None, "{empty:?}");
+    }
+    let long = author(&"%C3%A9".repeat(5000)).unwrap();
+    assert!(long.chars().all(|c| c == 'é') && long.chars().count() == figcraft_engine::live::MAX_NAME, "cut between characters");
 }

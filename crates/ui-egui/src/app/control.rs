@@ -119,6 +119,7 @@ impl FigApp {
         state["missingFonts"] = json!(self.ui.missing_fonts.as_ref().map(missing_fonts::Shown::inspect));
         state["presentTabs"] = tabs::present_tabs_inspect(self);
         state["viewOnly"] = json!(self.ui.view_only.as_ref().map(crate::view_only::ViewOnly::inspect));
+        state["compact"] = json!(self.ui.compact.is_some());
         state["frameTimes"] = self.frame_stats.times();
         state["notices"] = self.ui.notices.inspect();
         state["versionCompare"] = json!(self.ui.version_compare.as_ref().map(|c| json!({"from": c.from, "to": c.to, "mode": if c.mode == dev_compare::Mode::Overlay { "overlay" } else { "sideBySide" }, "split": c.split})));

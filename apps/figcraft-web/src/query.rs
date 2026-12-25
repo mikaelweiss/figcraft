@@ -81,6 +81,45 @@ pub fn page_server(content: &str) -> Option<String> {
     .then(|| c.to_string())
 }
 
+/// What `?embed=aspen` asks for: the compact editor of the file `#join=` names
+/// ([`figcraft_ui_egui::compact`]).
+#[derive(Debug, PartialEq, Eq)]
+pub struct AspenEmbed {
+    /// `&author=`: the user's display name, unescaped, if it has one.
+    pub author: Option<String>,
+}
+
+/// The compact editor `search` (`location.search`, with or without its `?`) opts in to: only with
+/// exactly `embed=aspen`. Its `author` is trimmed, without control characters and cut to the
+/// length of a name in a live session; one with nothing left is none.
+pub fn aspen_embed(search: &str) -> Option<AspenEmbed> {
+    let entries = || search.strip_prefix('?').unwrap_or(search).split('&').filter_map(|entry| entry.split_once('='));
+    entries().any(|entry| entry == ("embed", "aspen")).then(|| {
+        let author = entries().find(|(key, _)| *key == "author").map(|(_, value)| unescaped(value)).unwrap_or_default();
+        let author: String = author.trim().chars().filter(|c| !c.is_control()).take(figcraft_engine::live::MAX_NAME).collect();
+        AspenEmbed { author: Some(author.trim_end().to_string()).filter(|a| !a.is_empty()) }
+    })
+}
+
+/// A query value with its `+` and `%XX` escapes read, as `URLSearchParams` reads them: a `%` that
+/// isn't an escape stays, and bytes that aren't UTF-8 become U+FFFD.
+fn unescaped(value: &str) -> String {
+    let hex = |b: Option<&u8>| b.and_then(|b| char::from(*b).to_digit(16)).and_then(|d| u8::try_from(d).ok());
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while let Some(&b) = bytes.get(i) {
+        let escape = (b == b'%').then(|| hex(bytes.get(i + 1)).zip(hex(bytes.get(i + 2)))).flatten();
+        out.push(match escape {
+            Some((high, low)) => high * 16 + low,
+            None if b == b'+' => b' ',
+            None => b,
+        });
+        i += if escape.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 /// Whether the page's control channel, `window.figcraft`, is asked for (it is installed only then):
 /// `search` (`location.search`, with or without its `?`) has a `control` entry (`?control`, or
 /// `?control=…` with any value), or the canvas has `data-control` (a page running FigCraft in its

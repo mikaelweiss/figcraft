@@ -166,6 +166,8 @@ mod colorpicker_selection_tests;
 #[cfg(test)]
 mod comments_tests;
 #[cfg(test)]
+mod compact_tests;
+#[cfg(test)]
 mod component_conflicts_tests;
 #[cfg(test)]
 mod component_docs_link_tests;
@@ -669,6 +671,7 @@ pub use home_projects::{ProjectsNotSaved, ProjectsNotice};
 
 mod app;
 mod clock;
+pub mod compact;
 mod open;
 mod page_switcher;
 mod selection_cache;
@@ -898,6 +901,8 @@ pub struct UiState {
     pub present_window: Option<present::PresentWindow>,
     /// The window only presents one file, with no editor ([`view_only`]).
     pub view_only: Option<view_only::ViewOnly>,
+    /// The window is the compact editor of one shared file ([`compact`]).
+    pub compact: Option<compact::Compact>,
     pub picker: Option<colorpicker::PickerTarget>,
     /// The picker target and document/page it belongs to, for safe retargeting across tabs.
     pub(crate) picker_context: Option<(colorpicker::PickerTarget, u64, NodeId, bool)>,
@@ -1193,6 +1198,7 @@ impl Default for UiState {
             preview: None,
             present_window: None,
             view_only: None,
+            compact: None,
             picker: None,
             picker_context: None,
             crop: None,

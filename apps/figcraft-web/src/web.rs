@@ -124,6 +124,10 @@ pub fn start() {
                     let embed = embed_page
                         .then(|| crate::query::embed(&hash).map(|(link, play)| (decoded(link), play.is_some(), play.flatten().map(decoded))));
                     let present = present.filter(|_| embed.is_none());
+                    // `?embed=aspen#join=<link>`: the compact editor of that file, joined without asking.
+                    let compact = crate::query::join_link(&hash)
+                        .filter(|_| app_bridge.is_none() && named.is_none() && !embed_page && present.is_none())
+                        .and_then(|link| crate::query::aspen_embed(&query()).map(|compact| (decoded(link), compact.author)));
                     // A page that only presents or embeds keeps its file off the workspace.
                     let workspace = workspace.filter(|_| present.is_none() && embed.is_none());
                     // Host mode: the host sends the file to edit, so start with no document (the
@@ -131,7 +135,8 @@ pub fn start() {
                     // only presents or embeds, and a workspace, whose files are on its server.
                     // Otherwise the session starts with one new document.
                     // A page for one document opens it once it is read.
-                    let empty = named.is_some() || app_bridge.is_some() || present.is_some() || embed.is_some() || workspace.is_some();
+                    let empty =
+                        named.is_some() || app_bridge.is_some() || present.is_some() || embed.is_some() || compact.is_some() || workspace.is_some();
                     let mut session = if empty { Session::empty() } else { Session::new() };
                     // The host names its own server: the default for sharing, codes and the team list.
                     if let Some(server) = page_server {
@@ -147,8 +152,9 @@ pub fn start() {
                         crate::kept::restore_shortcuts(&mut session, local_storage().and_then(|s| s.get_item(SHORTCUTS_KEY).ok().flatten()));
                     // A page that only presents leaves the files the last page kept for the editor, and so
                     // does a host's page: the host keeps its files, and the copies are the origin's. An
-                    // embed above all: the page framing it must never get this site's files.
-                    let editor = app_bridge.is_none() && named.is_none() && present.is_none() && embed.is_none();
+                    // embed above all: the page framing it must never get this site's files. The compact editor
+                    // shows its one file only.
+                    let editor = app_bridge.is_none() && named.is_none() && present.is_none() && embed.is_none() && compact.is_none();
                     let recovered = crate::recovery::reopen(&mut session, editor, || take_unsaved(RECOVERY_KEY));
                     // Live sessions: the browser joins sessions and publishes files to servers;
                     // whatever arrives on the socket wakes the page for a frame.
@@ -170,6 +176,7 @@ pub fn start() {
                             sticker_recents,
                             bools,
                             sound: crate::sound::WebSound::new(),
+                            keeps_name: compact.as_ref().is_none_or(|(_, author)| author.is_none()),
                         }),
                     );
                     fig.note_recovered(recovered);
@@ -203,6 +210,8 @@ pub fn start() {
                     } else if let Some((file, start)) = present {
                         let (name, read) = fetch_prototype(&file);
                         figcraft_ui_egui::view_only::open(&mut fig, &name, read, start);
+                    } else if let Some((link, author)) = compact {
+                        figcraft_ui_egui::compact::open(&mut fig, &link, author.as_deref());
                     } else if let Some(link) = crate::query::join_link(&hash).filter(|_| document.is_none()) {
                         figcraft_ui_egui::live::open_invite(&mut fig, &decoded(link));
                     }
@@ -541,6 +550,8 @@ struct WebServices {
     bools: crate::kept::KeptBools,
     /// The board timer's music ([`crate::sound`]).
     sound: crate::sound::WebSound,
+    /// Your name is kept for the next visit: not one the page's address gave (`?embed=aspen&author=`).
+    keeps_name: bool,
 }
 
 impl Services for WebServices {
@@ -659,7 +670,9 @@ impl Services for WebServices {
     /// Keep the preferences supported in browser storage (see [`crate::kept`]).
     fn save_prefs(&mut self, prefs: &figcraft_engine::Prefs) {
         let Some(storage) = local_storage() else { return };
-        if let Err(e) = storage.set_item(NAME_KEY, &prefs.user_name) {
+        if self.keeps_name
+            && let Err(e) = storage.set_item(NAME_KEY, &prefs.user_name)
+        {
             log::warn!("couldn't keep your name: {e:?}");
         }
         self.bools.save(prefs, |key, value| storage.set_item(key, value));

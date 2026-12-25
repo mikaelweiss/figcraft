@@ -1588,6 +1588,12 @@ pub fn open_invite(app: &mut FigApp, link: &str) {
     open_join(app, link.trim());
 }
 
+/// Join `link` at once, without asking: for a page whose address opted in to it ([`crate::compact`]).
+/// The Join dialog shows the join until its file is ready, or why it failed.
+pub(crate) fn join_now(app: &mut FigApp, link: &str) {
+    start_join(app, link.trim());
+}
+
 /// Escape closes the Join or Publish dialog, and calls off the join the Join dialog follows
 /// (before the canvas's shortcuts see it: it doesn't deselect).
 pub fn dialog_keys(app: &mut FigApp, ctx: &egui::Context) {

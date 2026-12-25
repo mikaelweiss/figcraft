@@ -160,6 +160,60 @@ pub(crate) fn share_button(app: &mut FigApp, ui: &mut Ui, at: Rect) {
     crate::live::share_popover(app, &resp);
 }
 
+/// The zoom level in `zr`, with the menu of zoom and view choices under it.
+pub(crate) fn zoom_menu(app: &mut FigApp, ui: &mut Ui, zr: Rect) {
+    let t = Tokens::get(ui.ctx());
+    let zoom = app.session.ds().map(|d| d.view.zoom).unwrap_or(1.0);
+    let zresp = ui.interact(zr, ui.scope_id().with("zoommenu"), Sense::click());
+    // The value is only spelled out while a screen reader reads the tree.
+    let value = if a11y::active(&zresp.ctx) { format!("{}%", (zoom * 100.0).round()) } else { String::new() };
+    a11y::combo(&zresp, tr("Zoom"), &value, a11y::menu_open(&zresp));
+    if zresp.hovered() {
+        ui.painter().rect_filled(zr, CornerRadius::same(5), t.hover);
+    }
+    ui.painter().text(pos2(zr.min.x + 6.0, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
+    icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 9.0, zr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
+    menu_popup(&zresp).width(200.0).show(|ui| {
+        for (label, cmd) in [
+            (tr("Zoom in"), "view.zoomIn"),
+            (tr("Zoom out"), "view.zoomOut"),
+            (tr("Zoom to fit"), "view.zoomFit"),
+            (tr("Zoom to 50%"), "view.zoom50"),
+            (tr("Zoom to 100%"), "view.zoom100"),
+            (tr("Zoom to 200%"), "view.zoom200"),
+            (tr("Zoom to selection"), "view.zoomSelection"),
+            (tr("Zoom to selection or fit"), "view.zoomSelectionOrFit"),
+        ] {
+            if menu_item(ui, label, crate::shortcuts::shortcut(cmd).unwrap_or("")) {
+                app.run(cmd, json!({}));
+                ui.close();
+            }
+        }
+        ui.separator();
+        let Ok(v) = app.session.ds().map(|d| d.view.clone()) else { return };
+        for (label, scale) in [(tr("Pixel preview 1x"), 1u8), (tr("Pixel preview 2x"), 2)] {
+            let on = v.pixel_preview && v.pixel_scale == scale;
+            if menu_check(ui, on, label, "") {
+                app.run("view.pixelPreview", json!({"on": !on, "scale": scale}));
+                ui.close();
+            }
+        }
+        let toggles: [(&str, &str, bool); 5] = [
+            (tr("Pixel grid"), "view.pixelGrid", v.pixel_grid),
+            (tr("Snap to pixel grid"), "view.snapPixel", v.snap_pixel),
+            (tr("Layout grids"), "view.layoutGrids", v.layout_grids),
+            (tr("Rulers"), "view.rulers", v.rulers),
+            (tr("Outlines"), "view.outlines", v.outlines),
+        ];
+        for (label, cmd, on) in toggles {
+            if menu_check(ui, on, label, crate::shortcuts::shortcut(cmd).unwrap_or("")) {
+                app.run(cmd, json!({}));
+                ui.close();
+            }
+        }
+    });
+}
+
 /// Draw the right panel: people, present and share controls, Design/Prototype tabs and zoom
 /// menu, then route the scroll area to comments, frame presets, design, prototype or inspect.
 pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
@@ -246,57 +300,7 @@ pub fn right_panel(app: &mut FigApp, ui: &mut Ui) {
         }
         x = r.max.x + 2.0;
     }
-    // Zoom menu.
-    let zoom = app.session.ds().map(|d| d.view.zoom).unwrap_or(1.0);
-    let zr = Rect::from_min_size(pos2(tabs.max.x - 64.0, tabs.center().y - 12.0), vec2(56.0, 24.0));
-    let zresp = ui.interact(zr, ui.scope_id().with("zoommenu"), Sense::click());
-    // The value is only spelled out while a screen reader reads the tree.
-    let value = if a11y::active(&zresp.ctx) { format!("{}%", (zoom * 100.0).round()) } else { String::new() };
-    a11y::combo(&zresp, tr("Zoom"), &value, a11y::menu_open(&zresp));
-    if zresp.hovered() {
-        ui.painter().rect_filled(zr, CornerRadius::same(5), t.hover);
-    }
-    ui.painter().text(pos2(zr.min.x + 6.0, zr.center().y), Align2::LEFT_CENTER, format!("{}%", (zoom * 100.0).round()), regular(11.0), t.text);
-    icons::paint(ui.painter(), Rect::from_center_size(pos2(zr.max.x - 9.0, zr.center().y), vec2(10.0, 10.0)), Icon::Chevron, t.icon_secondary);
-    menu_popup(&zresp).width(200.0).show(|ui| {
-        for (label, cmd) in [
-            (tr("Zoom in"), "view.zoomIn"),
-            (tr("Zoom out"), "view.zoomOut"),
-            (tr("Zoom to fit"), "view.zoomFit"),
-            (tr("Zoom to 50%"), "view.zoom50"),
-            (tr("Zoom to 100%"), "view.zoom100"),
-            (tr("Zoom to 200%"), "view.zoom200"),
-            (tr("Zoom to selection"), "view.zoomSelection"),
-            (tr("Zoom to selection or fit"), "view.zoomSelectionOrFit"),
-        ] {
-            if menu_item(ui, label, crate::shortcuts::shortcut(cmd).unwrap_or("")) {
-                app.run(cmd, json!({}));
-                ui.close();
-            }
-        }
-        ui.separator();
-        let Ok(v) = app.session.ds().map(|d| d.view.clone()) else { return };
-        for (label, scale) in [(tr("Pixel preview 1x"), 1u8), (tr("Pixel preview 2x"), 2)] {
-            let on = v.pixel_preview && v.pixel_scale == scale;
-            if menu_check(ui, on, label, "") {
-                app.run("view.pixelPreview", json!({"on": !on, "scale": scale}));
-                ui.close();
-            }
-        }
-        let toggles: [(&str, &str, bool); 5] = [
-            (tr("Pixel grid"), "view.pixelGrid", v.pixel_grid),
-            (tr("Snap to pixel grid"), "view.snapPixel", v.snap_pixel),
-            (tr("Layout grids"), "view.layoutGrids", v.layout_grids),
-            (tr("Rulers"), "view.rulers", v.rulers),
-            (tr("Outlines"), "view.outlines", v.outlines),
-        ];
-        for (label, cmd, on) in toggles {
-            if menu_check(ui, on, label, crate::shortcuts::shortcut(cmd).unwrap_or("")) {
-                app.run(cmd, json!({}));
-                ui.close();
-            }
-        }
-    });
+    zoom_menu(app, ui, Rect::from_min_size(pos2(tabs.max.x - 64.0, tabs.center().y - 12.0), vec2(56.0, 24.0)));
     ui.painter().line_segment([tabs.left_bottom(), tabs.right_bottom()], Stroke::new(1.0, t.border));
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing = vec2(8.0, 0.0);

@@ -176,6 +176,16 @@ pub fn rail(app: &mut FigApp, ui: &mut Ui) -> bool {
 /// Draw the left panel: versions when open, otherwise the file/Assets header with in-place
 /// file rename, branch/version menu and collapse control, followed by Pages and Layers or Assets.
 pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
+    if app.ui.compact.is_none() {
+        left_content(app, ui);
+        return;
+    }
+    // The compact editor has no icon rail: its tabs are at the panel's top.
+    let below = crate::compact::drawer_tabs(app, ui);
+    ui.scope_builder(egui::UiBuilder::new().max_rect(below), |ui| left_content(app, ui));
+}
+
+fn left_content(app: &mut FigApp, ui: &mut Ui) {
     if app.ui.versions.open {
         crate::versions::panel(app, ui);
         return;
@@ -186,6 +196,29 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
         crate::chat::panel(app, ui);
         return;
     }
+    // The compact editor's tabs already name every tab but the file's.
+    if app.ui.compact.is_none() || matches!(app.ui.left_tab, LeftTab::File | LeftTab::Agent) {
+        left_header(app, ui);
+    }
+    match app.ui.left_tab {
+        // The browser build has no agent: its tab shows the file.
+        LeftTab::File | LeftTab::Agent => {
+            pages(app, ui);
+            layers(app, ui);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        LeftTab::Icons => crate::icons_panel::show(app, ui),
+        // Never chosen in the browser build, which has no icon libraries.
+        #[cfg(target_arch = "wasm32")]
+        LeftTab::Icons => {}
+        LeftTab::Assets => crate::assets_panel::show(app, ui),
+        LeftTab::Plugins => crate::dialogs::plugins_ui::docked(app, ui),
+        LeftTab::Shapes => crate::shapes_panel::show(app, ui),
+    }
+}
+
+/// The left panel's header: the file name (or the tab's), the branch menu and Minimize.
+fn left_header(app: &mut FigApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
     let full = ui.max_rect();
     // Header: file name (or "Assets") + branch menu + collapse.
@@ -250,6 +283,11 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
         }
         branch_header(app, ui, head, rtl);
     }
+    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, t.border));
+    // The compact header's buttons close the panels one by one instead.
+    if app.ui.compact.is_some() {
+        return;
+    }
     let hr = Rect::from_center_size(pos2(fx(head.max.x - 24.0), head.min.y + 24.0), vec2(24.0, 24.0));
     // Minimize, by the file name: "click Minimize next to the file name to collapse the
     // navigation bar, left sidebar, and right sidebar" (Explore the navigation bar and left sidebar).
@@ -260,22 +298,6 @@ pub fn left_panel(app: &mut FigApp, ui: &mut Ui) {
     icons::paint(ui.painter(), crate::widgets::icon_glyph_rect(hr), Icon::Panels, t.icon);
     if hresp.clicked() {
         app.run("view.minimize", json!({}));
-    }
-    ui.painter().line_segment([head.left_bottom(), head.right_bottom()], Stroke::new(1.0, t.border));
-    match app.ui.left_tab {
-        // The browser build has no agent: its tab shows the file.
-        LeftTab::File | LeftTab::Agent => {
-            pages(app, ui);
-            layers(app, ui);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        LeftTab::Icons => crate::icons_panel::show(app, ui),
-        // Never chosen in the browser build, which has no icon libraries.
-        #[cfg(target_arch = "wasm32")]
-        LeftTab::Icons => {}
-        LeftTab::Assets => crate::assets_panel::show(app, ui),
-        LeftTab::Plugins => crate::dialogs::plugins_ui::docked(app, ui),
-        LeftTab::Shapes => crate::shapes_panel::show(app, ui),
     }
 }
 

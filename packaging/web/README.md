@@ -141,6 +141,18 @@ page, opens the workspace or the editor, or reopens the files a page of this sit
 browser, and without a valid `#join=` it only says that the address names no file. The canvas
 only pans and zooms: no context menu, shortcuts or menus.
 
+## Editing a shared file in a split pane (`?embed=aspen`)
+
+`index.html?embed=aspen&author=<name>#join=<invite link, escaped>` opens the shared file in a compact
+editor: it joins at once, without the Join dialog, and starts with both side panels closed. One 38 px
+header replaces Home, the tabs and the icon rail; its buttons show and hide the panels.
+
+- `author` (optional) is the user's name in the session and on comments, up to 64 characters. It is
+  used for this visit only: the browser keeps the name a normal visit set.
+- When the join fails, the page says why and offers to try again.
+- Without a `#join=`, or on a page that presents, embeds or has a host, `embed=aspen` is ignored.
+- Anyone can make such an address, and opening it joins the file it names without asking.
+
 ## Embedding in a page (iframe)
 
 ```html

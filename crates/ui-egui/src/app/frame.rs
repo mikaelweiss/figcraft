@@ -470,7 +470,8 @@ impl FigApp {
     /// whatever is selected, unlike a minimized one.
     pub(super) fn dock_right(&mut self, width: f32, docked: bool, wanted: bool) -> bool {
         let rail = if docked && !self.session.prefs.nav_bar_auto_hide { crate::layers::RAIL_WIDTH } else { 0.0 };
-        self.ui.crowded = !self.ui.narrow && crate::state::crowded(width - rail);
+        self.ui.crowded =
+            if self.ui.compact.is_some() { crate::compact::crowded(width) } else { !self.ui.narrow && crate::state::crowded(width - rail) };
         let left_takes_turn = docked && !self.ui.left_collapsed && self.ui.crowded_turn == MobilePanel::Left;
         wanted && !self.ui.right_collapsed && !(self.ui.crowded && left_takes_turn)
     }
@@ -481,7 +482,7 @@ impl FigApp {
     /// Design panel button.
     pub(super) fn right_sidebar_button(&mut self, ctx: &egui::Context, (wanted, open): (bool, bool), ruler: f32, top: f32) {
         use a11y::Tip as _;
-        if !wanted || open || self.session.doc().is_ok_and(figcraft_engine::board::is_board) {
+        if !wanted || open || self.ui.compact.is_some() || self.session.doc().is_ok_and(figcraft_engine::board::is_board) {
             return;
         }
         let t = theme::Tokens::get(ctx);

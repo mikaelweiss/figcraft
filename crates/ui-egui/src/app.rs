@@ -385,7 +385,14 @@ impl FigApp {
         let embed_canvas = view_only && crate::view_only::canvas(self);
         // A presentation in a window of its own plays on whatever this window shows.
         present::show_window(self, &ctx);
-        if !view_only {
+        let compact = self.ui.compact.is_some();
+        if compact {
+            // One file and no Home screen; the presenter has a bar of its own.
+            self.ui.home = false;
+            if self.ui.present.is_none() {
+                crate::compact::header(self, ui);
+            }
+        } else if !view_only {
             tabs::tab_bar(self, ui);
         }
         // Control/window work and this pass's physical tab click may have replaced the owner.
@@ -419,7 +426,11 @@ impl FigApp {
             self.leave_return_to_instance();
             let docs = &self.session.docs;
             self.canvas.drop_closed(|uid| docs.iter().any(|d| d.uid == uid));
-            home::show(self, ui);
+            if compact {
+                crate::compact::waiting(self, ui);
+            } else {
+                home::show(self, ui);
+            }
             // The shortcuts panel belongs to the canvas; it doesn't hang over the home screen
             // (cleared after the home widgets, which may have just asked for it).
             self.ui.shortcuts_panel = false;
@@ -440,7 +451,8 @@ impl FigApp {
         // panels are minimized, the left sidebar remains minimized while the right sidebar expands
         // [...] Once all objects are deselected, the right panel minimizes again" (Explore the
         // navigation bar and left sidebar). The toolbar stays; Hide UI takes everything.
-        let narrow = !hidden && ui.available_width() < NARROW_WIDTH;
+        // The compact editor's header has the panels' buttons at any width.
+        let narrow = !hidden && !compact && ui.available_width() < NARROW_WIDTH;
         // A narrow window has no sidebars beside the canvas to take: its panels open from their
         // buttons as before, and the interface is minimized again once the window is wide.
         let minimized = !hidden && !narrow && self.session.ds().is_ok_and(|d| d.view.ui_minimized);
@@ -475,7 +487,7 @@ impl FigApp {
                 .frame(egui::Frame::NONE.fill(t.panel))
                 .show(ui, |ui| motion::timeline::panel(self, ui));
         }
-        let rail_shown = !hidden && !minimized && (!narrow || mobile == Some(MobilePanel::Left));
+        let rail_shown = !hidden && !minimized && !compact && (!narrow || mobile == Some(MobilePanel::Left));
         if rail_shown && self.session.prefs.nav_bar_auto_hide {
             self.nav_bar_peek(&ctx, ui.available_rect_before_wrap(), mirrored);
         } else {
