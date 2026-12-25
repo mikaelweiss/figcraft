@@ -3,6 +3,10 @@
 # Docs: https://gh.io/actions-lockfile
 version: 'v0.0.3'
 workflows:
+    '.github/workflows/aspen-release.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/upload-artifact@v7.0.2'
+        - 'swatinem/rust-cache@v2.9.3'
     '.github/workflows/cache-prune.yml':
         - 'step-security/harden-runner@v2.23.0'
         - 'storytold/craft-common-actions@main'
@@ -67,3 +71,8 @@ dependencies:
         repo_id: 1414429108
         uses:
             - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
+    'swatinem/rust-cache@v2.9.3':
+        ref: 'v2.9.3'
+        commit: 'sha1-d1527c8f67ef9af357290475d4af4b0fab8f12e0'
+        owner_id: 580492
+        repo_id: 298565987
