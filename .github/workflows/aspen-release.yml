@@ -219,7 +219,8 @@ jobs:
           lipo -create -output "$stage/figcraft-cli" \
             "$CARGO_TARGET_DIR/aarch64-apple-darwin/release/figcraft-cli" \
             "$CARGO_TARGET_DIR/x86_64-apple-darwin/release/figcraft-cli"
-          lipo "$stage/figcraft-cli" -verify_arch arm64 x86_64
+          lipo "$stage/figcraft-cli" -verify_arch arm64
+          lipo "$stage/figcraft-cli" -verify_arch x86_64
           codesign --force --sign - --identifier ai.storyteller.figcraft-cli "$stage/figcraft-cli"
           copy_docs "$stage"
           "$stage/figcraft-cli" --version | grep -F "$VERSION"
