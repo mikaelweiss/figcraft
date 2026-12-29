@@ -50,6 +50,14 @@ Windows and draft-release jobs declare `environment: release`; off the `release`
 environment refuses them (0 steps) and no release is created. The `version` input is applied with
 `xtask version set` before building, so the binaries report it too.
 
+## Aspen builds
+
+`make release VERSION=0.21.0-aspen.2` tags a clean, up-to-date `main` as `v0.21.0-aspen.2` and
+pushes the tag. `.github/workflows/aspen-release.yml` then builds the unsigned figcraft-cli,
+figcraft-server and web archives and publishes them as a GitHub Release. The part before
+`-aspen.` must be the workspace version in `Cargo.toml`; raise the number after it for each new
+build of the same version.
+
 ## The default server
 
 Share ▸ Online uses the server in Preferences, which starts as the public one built into the app

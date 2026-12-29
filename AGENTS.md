@@ -74,6 +74,7 @@ FigCraft is an open-source, pure-Rust (egui) design app (Figma-class): interface
 
 ### Checks
 For the crates you changed: `cargo fmt`, `cargo clippy -p <crate> --all-targets`, `cargo test -p <crate>`. Repository-wide steps when they apply: `cargo xtask layers`, `cargo xtask assets`, `cargo xtask wasm`, `cargo xtask parity`. `cargo xtask ci` runs them together.
+The root `Makefile` wraps these: `make check` formats, then lints and tests only the crates changed since `origin/main` and runs the xtask checks whose files changed; `make test` runs the whole test suite; `make dev` (or `dev-server`, `dev-cli`, `dev-web`) runs an app.
 
 ### Paths and conventions
 - `unsafe`: none in the workspace; `Cargo.toml` sets `unsafe_code = "forbid"`. The plug-in SDK in `plugins/sdk` is outside the workspace and uses `unsafe` for the WebAssembly host calls. `figcraft_engine::guard` catches a panic at every engine entry point.
