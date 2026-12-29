@@ -20,5 +20,7 @@ __pycache__/
 /.nightly-input
 /craft-i18n
 /craft-fonts
+# The data (designs and the server key) of `make dev-server`, a server run from this checkout
+/figcraft-data/
 # The Compose settings of a server run from this checkout
 packaging/server/.env
