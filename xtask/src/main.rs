@@ -13,6 +13,7 @@
 //! - `version` print the version, or `version set X.Y.Z`
 //! - `icon`    regenerate the app icon PNGs/ICO from assets/app-icon/figcraft.svg (needs resvg)
 //! - `wasm`    check the core crates and web app for wasm32, and build the plugin SDK and examples
+//! - `wasm-crates` only the first half of `wasm`: check the core crates and web app for wasm32
 //! - `plugins` format-check, lint, test and build the plugin SDK and example plugins (`plugins/`, a
 //!   workspace of its own) for wasm32: `<target>/plugins/dist/<example>/` holds each manifest and
 //!   module, ready for Plugins ▸ Development ▸ Import plugin from manifest…
@@ -52,10 +53,13 @@ fn main() -> ExitCode {
         "version" => version(args.get(1).map(String::as_str), args.get(2).map(String::as_str)),
         "icon" => icon::generate(&root()),
         "wasm" => wasm(),
+        "wasm-crates" => wasm_crates(),
         "plugins" => plugins(),
         "bench" => bench(args.get(1).map_or("1000,10000,50000", String::as_str)),
         _ => {
-            eprintln!("tasks: ci, test, i18n-report, layers, assets, docs, parity, version [set X.Y.Z], icon, wasm, plugins, bench [SIZES]");
+            eprintln!(
+                "tasks: ci, test, i18n-report, layers, assets, docs, parity, version [set X.Y.Z], icon, wasm, wasm-crates, plugins, bench [SIZES]"
+            );
             task == "help"
         }
     };
@@ -94,6 +98,10 @@ fn i18n_report() -> bool {
 }
 
 fn wasm() -> bool {
+    wasm_crates() && plugins()
+}
+
+fn wasm_crates() -> bool {
     run(cargo().args([
         "check",
         "--keep-going",
@@ -109,7 +117,7 @@ fn wasm() -> bool {
         "figcraft-ui-egui",
         "-p",
         "figcraft-web",
-    ])) && plugins()
+    ]))
 }
 
 /// The example plugins in `plugins/examples` (each folder's name is its package; its module is

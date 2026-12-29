@@ -34,21 +34,32 @@ dev-web:
 	@! command -v rustup >/dev/null || rustup target list --installed | grep -qx wasm32-unknown-unknown || { echo "Add the WebAssembly target first: rustup target add wasm32-unknown-unknown"; exit 1; }
 	cd apps/figcraft-web && trunk serve
 
-# Format, then lint and test only the crates changed since $(BASE), committed or not. The
-# repository-wide xtask checks run only when the files they read changed. Always fast; CI and
-# `make test` run everything. `cargo xtask parity` rewrites docs/parity-checklist.md; commit it.
+# Format, then lint and test only the crates changed since $(BASE), committed or not. A change to
+# the workspace's own configuration or lockfile lints and tests every crate. The browser build, the
+# plugin workspace and the other repository-wide xtask checks run only when the files they read
+# changed. Always fast; CI and `make test` run everything. `cargo xtask parity` rewrites
+# docs/parity-checklist.md; commit it.
 check:
 	cargo fmt --all -- --check
 	@set -e; \
 	base=$$(git merge-base $(BASE) HEAD 2>/dev/null) || { echo "Can't find $(BASE). Run 'git fetch origin', then try again."; exit 1; }; \
 	changed=$$( { git diff --name-only --no-renames "$$base"; git ls-files --others --exclude-standard; } | sort -u); \
 	has() { printf '%s\n' "$$changed" | grep -Eq "$$1"; }; \
+	wasm_target() { \
+	  ! command -v rustup >/dev/null || rustup target list --installed | grep -qx wasm32-unknown-unknown || { echo "Add the WebAssembly target first: rustup target add wasm32-unknown-unknown"; exit 1; }; \
+	}; \
+	workspace=; \
+	if has '^(Cargo\.(toml|lock)|clippy\.toml|\.cargo/.*)$$'; then workspace=1; fi; \
 	crates=; \
-	for dir in $$(printf '%s\n' "$$changed" | sed -En 's#^((crates|apps)/[^/]+|xtask)/.*#\1#p' | sort -u); do \
-	  if [ -f "$$dir/Cargo.toml" ]; then \
-	    crates="$$crates -p $$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$$dir/Cargo.toml" | head -n 1)"; \
-	  fi; \
-	done; \
+	if [ -n "$$workspace" ]; then \
+	  crates=" --workspace"; \
+	else \
+	  for dir in $$(printf '%s\n' "$$changed" | sed -En 's#^((crates|apps)/[^/]+|xtask)/.*#\1#p' | sort -u); do \
+	    if [ -f "$$dir/Cargo.toml" ]; then \
+	      crates="$$crates -p $$(sed -n 's/^name *= *"\(.*\)"/\1/p' "$$dir/Cargo.toml" | head -n 1)"; \
+	    fi; \
+	  done; \
+	fi; \
 	if [ -n "$$crates" ]; then \
 	  echo "$$ cargo clippy$$crates --all-targets -- -D warnings"; \
 	  cargo clippy $$crates --all-targets -- -D warnings; \
@@ -57,13 +68,17 @@ check:
 	else \
 	  echo "No Rust crate changed since $(BASE)."; \
 	fi; \
+	if [ -n "$$workspace" ] || has '^(crates|apps/figcraft-web)/'; then wasm_target; cargo xtask wasm-crates; fi; \
+	if has '^(plugins/|clippy\.toml$$|rustfmt\.toml$$|\.cargo/)'; then wasm_target; cargo xtask plugins; fi; \
 	if has '(^|/)Cargo\.toml$$'; then cargo xtask layers; fi; \
 	if has '^(assets/|docs/brand/|docs/images/|ATTRIBUTION\.md$$)'; then cargo xtask assets; fi; \
 	if has '^crates/engine/src/(catalog\.rs|cmd/)'; then cargo xtask parity; fi; \
 	if has '^(ROADMAP\.md|docs/[^/]+\.md)$$'; then cargo xtask docs; fi
 
+# The workspace tests, then the plugin SDK and example tests (plugins/ is a workspace of its own).
 test:
 	cargo xtask test
+	CARGO_TARGET_DIR="$${CARGO_TARGET_DIR:-$(CURDIR)/target}" cargo test --manifest-path plugins/Cargo.toml --workspace --locked
 
 # Tags main as v$(VERSION) for .github/workflows/aspen-release.yml, which builds and publishes the
 # unsigned Aspen release. VERSION is the workspace version plus -aspen.<n>.
