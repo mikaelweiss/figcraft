@@ -31,17 +31,17 @@ dev-cli:
 # Deployable builds go through packaging/web/package.sh.
 dev-web:
 	@command -v trunk >/dev/null || { echo "Install trunk first: cargo install trunk --locked"; exit 1; }
-	@rustup target list --installed 2>/dev/null | grep -qx wasm32-unknown-unknown || { echo "Add the WebAssembly target first: rustup target add wasm32-unknown-unknown"; exit 1; }
+	@! command -v rustup >/dev/null || rustup target list --installed | grep -qx wasm32-unknown-unknown || { echo "Add the WebAssembly target first: rustup target add wasm32-unknown-unknown"; exit 1; }
 	cd apps/figcraft-web && trunk serve
 
 # Format, then lint and test only the crates changed since $(BASE), committed or not. The
 # repository-wide xtask checks run only when the files they read changed. Always fast; CI and
-# `make test` run everything.
+# `make test` run everything. `cargo xtask parity` rewrites docs/parity-checklist.md; commit it.
 check:
 	cargo fmt --all -- --check
 	@set -e; \
 	base=$$(git merge-base $(BASE) HEAD 2>/dev/null) || { echo "Can't find $(BASE). Run 'git fetch origin', then try again."; exit 1; }; \
-	changed=$$( { git diff --name-only "$$base"; git ls-files --others --exclude-standard; } | sort -u); \
+	changed=$$( { git diff --name-only --no-renames "$$base"; git ls-files --others --exclude-standard; } | sort -u); \
 	has() { printf '%s\n' "$$changed" | grep -Eq "$$1"; }; \
 	crates=; \
 	for dir in $$(printf '%s\n' "$$changed" | sed -En 's#^((crates|apps)/[^/]+|xtask)/.*#\1#p' | sort -u); do \
@@ -59,8 +59,8 @@ check:
 	fi; \
 	if has '(^|/)Cargo\.toml$$'; then cargo xtask layers; fi; \
 	if has '^(assets/|docs/brand/|docs/images/|ATTRIBUTION\.md$$)'; then cargo xtask assets; fi; \
-	if has '^(ROADMAP\.md|docs/[^/]+\.md)$$'; then cargo xtask docs; fi; \
-	if has '^crates/engine/src/(catalog\.rs|cmd/)'; then cargo xtask parity; fi
+	if has '^crates/engine/src/(catalog\.rs|cmd/)'; then cargo xtask parity; fi; \
+	if has '^(ROADMAP\.md|docs/[^/]+\.md)$$'; then cargo xtask docs; fi
 
 test:
 	cargo xtask test
@@ -80,9 +80,11 @@ release:
 	[ -z "$$(git status --porcelain)" ] || { echo "Commit or stash your changes first."; exit 1; }; \
 	git fetch --quiet origin main; \
 	[ "$$(git rev-parse HEAD)" = "$$(git rev-parse origin/main)" ] || { echo "Your main differs from origin/main. Pull or push first."; exit 1; }; \
-	if git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null || git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null; then \
+	remote=0; git ls-remote --exit-code --tags origin "refs/tags/$$tag" >/dev/null || remote=$$?; \
+	[ "$$remote" = 0 ] || [ "$$remote" = 2 ] || { echo "Can't reach origin to check for $$tag. Try again."; exit 1; }; \
+	if [ "$$remote" = 0 ] || git rev-parse --quiet --verify "refs/tags/$$tag" >/dev/null; then \
 	  echo "$$tag already exists. Use the next number."; exit 1; \
 	fi; \
 	git tag -a "$$tag" -m "FigCraft $$tag"; \
-	git push origin "$$tag"; \
+	git push origin "$$tag" || { git tag -d "$$tag" >/dev/null; echo "Couldn't push $$tag, so it was not created. Fix the problem above, then run make $@ again."; exit 1; }; \
 	echo "Pushed $$tag. The Aspen release workflow now builds and publishes it."
