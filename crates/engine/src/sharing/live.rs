@@ -195,6 +195,7 @@ pub struct Live {
     publish_failed: bool,
     /// The layer the join link named (`&node=`): the file opens on it when it first arrives.
     open_on: Option<NodeId>,
+    open_branch: Option<String>,
     /// Go to main component started this join on a team library's main (`open_on`).
     library_main: Option<LibraryMain>,
 }

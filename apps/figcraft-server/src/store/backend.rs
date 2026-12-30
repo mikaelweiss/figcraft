@@ -281,6 +281,13 @@ impl Backend for Store {
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
             // Its open session is closed whenever the store let it go, so everyone in it
             // reconnects to what is on disk.
+            Admin::Design { file, request } => {
+                let (reply, reset) = match self.modify(&file, None, None, Some(request)) {
+                    Ok((json, reset)) => (AdminReply::Design(json), reset),
+                    Err((reason, reset)) => (AdminReply::Failed { reason }, reset),
+                };
+                Handled { reply, revoked: Vec::new(), removed: None, blocked: None, replaced: reset.then_some(file) }
+            }
             Admin::Replace { file, name, snapshot } => {
                 let (reply, reset) = match self.replace(&file, name.as_deref(), &snapshot) {
                     Ok(()) => (AdminReply::Done, true),

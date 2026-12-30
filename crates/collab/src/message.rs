@@ -139,7 +139,7 @@ pub const PLUGIN_INSTALLS: &str = "plugin-installs";
 /// The `client_version` this build announces: its version, then what it reads beyond the protocol.
 pub fn client_version() -> String {
     format!(
-        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
+        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} lazy-versions {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -782,41 +782,70 @@ pub enum Admin {
     /// Keep a document as a new file: its name and its snapshot
     /// ([`Replica::snapshot`](crate::Replica::snapshot)). The reply has a new edit link and a new
     /// view link for it.
-    Publish { name: String, snapshot: Vec<Change> },
+    Publish {
+        name: String,
+        snapshot: Vec<Change>,
+    },
     /// The files kept.
     Files,
     /// A file's links (without their tokens).
-    Links { file: String },
+    Links {
+        file: String,
+    },
     /// A new link to a file.
-    CreateLink { file: String, access: Access, label: String },
+    CreateLink {
+        file: String,
+        access: Access,
+        label: String,
+    },
     /// Revoke a link: it no longer joins, and whoever joined with it is disconnected.
-    Revoke { file: String, link: String },
+    Revoke {
+        file: String,
+        link: String,
+    },
     /// Remove a file and its links (whoever is in it is disconnected).
-    Remove { file: String },
+    Remove {
+        file: String,
+    },
     /// Rename a file on the server (its listing; the document inside keeps its own name).
-    Rename { file: String, name: String },
+    Rename {
+        file: String,
+        name: String,
+    },
     /// The files kept, with what the operator moderates by ([`AdminReply::Listing`]).
     Listing,
     /// The reports people sent about files.
     Reports,
     /// Refuse connections from an address (an IPv6 address: its /64), and disconnect them.
-    Block { ip: String },
+    Block {
+        ip: String,
+    },
     /// Accept an address again.
-    Unblock { ip: String },
+    Unblock {
+        ip: String,
+    },
     /// The blocked addresses.
     Blocked,
     /// A join code for the link of `file` whose token this is (the token proves the link and lets
     /// the server give it to whoever types the code): [`AdminReply::Code`]. A link has one code:
     /// asking again replaces it. Servers older than join codes can't read this request.
-    Code { file: String, token: String },
+    Code {
+        file: String,
+        token: String,
+    },
     /// On an open hosting connection (no file named in its opening): what became of the files
     /// these `(file id, owner token)` pairs own, at most [`MAX_OWNED`] of them:
     /// [`AdminReply::Owned`]. Servers older than this request can't read it.
-    Owned { files: Vec<(String, String)> },
+    Owned {
+        files: Vec<(String, String)>,
+    },
     /// Remove client `client` from `file`'s session: they are disconnected and their address
     /// can't join the file again while its session lasts. With the server key, or on an open
     /// hosting connection with `file`'s owner token. Servers older than this request can't read it.
-    RemovePeer { file: String, client: u32 },
+    RemovePeer {
+        file: String,
+        client: u32,
+    },
     /// On an open hosting connection, or with the server key: the files shared from this server now
     /// (a link of theirs has a join code), when its operator turned on the team list:
     /// [`AdminReply::Team`]; they are joined with [`ResolveTeam`]. Servers older than this request
@@ -824,7 +853,12 @@ pub enum Admin {
     Team,
     /// [`CreateLink`](Self::CreateLink) for a link that stops opening at `expires` (seconds since
     /// 1970, UTC; it must be later than now). Servers older than this request can't read it.
-    CreateExpiringLink { file: String, access: Access, label: String, expires: u64 },
+    CreateExpiringLink {
+        file: String,
+        access: Access,
+        label: String,
+        expires: u64,
+    },
     /// On an open hosting connection, or with the server key: where the server's browser build is
     /// served ([`AdminReply::Web`]), the page an embed code points at. Servers older than this
     /// request can't read it.
@@ -834,7 +868,15 @@ pub enum Admin {
     /// working), its owner token and its team library stay; its name on the server changes when
     /// `name` is given. Whoever is in it is disconnected to reconnect with the same link, and
     /// loads the new document whole. Servers older than this request can't read it.
-    Replace { file: String, name: Option<String>, snapshot: Vec<Change> },
+    Replace {
+        file: String,
+        name: Option<String>,
+        snapshot: Vec<Change>,
+    },
+    Design {
+        file: String,
+        request: DesignRequest,
+    },
 }
 
 impl Admin {
@@ -847,6 +889,17 @@ impl Admin {
             None => Admin::CreateLink { file, access, label },
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignRequest {
+    pub action: String,
+    pub branch: String,
+    pub name: String,
+    pub version: String,
+    pub time: u64,
+    pub base: Vec<Change>,
+    pub head: Vec<Change>,
 }
 
 /// The most files an [`AdminReply::Team`] lists (the most recently changed ones).
@@ -1087,6 +1140,7 @@ pub enum AdminReply {
     /// ([`ServerReads::words`]): sent only to clients that announce [`REPEAT`], so a publish upload
     /// from one carries what the server reads (an older server answers `Ready` or `ReadyGuid`).
     ReadyWith(Vec<String>),
+    Design(String),
 }
 
 /// A file with what its operator moderates by.
@@ -1859,13 +1913,20 @@ pub enum BranchVersionReq {
         branch: String,
         id: String,
     },
+    Fetch {
+        branch: String,
+        id: String,
+    },
 }
 
 impl BranchVersionReq {
     /// The branch this request targets.
     pub fn branch(&self) -> &str {
         match self {
-            BranchVersionReq::Save { branch, .. } | BranchVersionReq::Rename { branch, .. } | BranchVersionReq::Delete { branch, .. } => branch,
+            BranchVersionReq::Save { branch, .. }
+            | BranchVersionReq::Rename { branch, .. }
+            | BranchVersionReq::Delete { branch, .. }
+            | BranchVersionReq::Fetch { branch, .. } => branch,
         }
     }
 
@@ -1873,7 +1934,7 @@ impl BranchVersionReq {
     pub fn version(&self) -> &str {
         match self {
             BranchVersionReq::Save { version, .. } => &version.id,
-            BranchVersionReq::Rename { id, .. } | BranchVersionReq::Delete { id, .. } => id,
+            BranchVersionReq::Rename { id, .. } | BranchVersionReq::Delete { id, .. } | BranchVersionReq::Fetch { id, .. } => id,
         }
     }
 }

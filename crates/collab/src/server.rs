@@ -358,6 +358,7 @@ pub struct SessionState {
     pub branch_deleted_repeats: BTreeMap<String, BTreeMap<NodeId, Box<Repeat>>>,
 }
 
+mod design;
 impl Server {
     /// A session for `doc`. Joining requires `token` (empty: no token). Client ids start above every
     /// client id space already used in the document (by layers, styles, variables, collections,
@@ -415,7 +416,12 @@ impl Server {
             removed: self.removed.clone(),
             log: self.log.iter().cloned().collect(),
             branches: self.wire_branches(),
-            branch_versions: self.branches.iter().map(|b| BranchHistory { branch: b.id.clone(), versions: wire_versions(b) }).collect(),
+            branch_versions: self
+                .branches
+                .iter()
+                .filter(|b| !b.id.is_empty() || !b.versions.is_empty())
+                .map(|b| BranchHistory { branch: b.id.clone(), versions: wire_versions(b) })
+                .collect(),
             // Every branch gets an entry, empty map included: presence is how a later restore
             // tells a current snapshot (whose recorded tombstones are authoritative) from a
             // legacy one that carries none and must infer from the wire diffs.
@@ -460,7 +466,7 @@ impl Server {
                 server.remember(a);
             }
         }
-        for wb in state.branches.into_iter().take(MAX_SHARED_BRANCHES) {
+        for wb in state.branches {
             // A snapshot that recorded this branch's tombstones (every current one does, entry
             // present even when empty) is their only source of truth: inferring them from the
             // wire diffs would turn main's later changes relative to the branch base (a layer
@@ -476,6 +482,9 @@ impl Server {
             }
         }
         for h in state.branch_versions {
+            if h.branch.is_empty() {
+                server.ensure_main_history();
+            }
             if let Some(b) = server.branches.iter_mut().find(|b| b.id == h.branch) {
                 for v in h.versions {
                     // A version that no longer applies is left out, not the rest of the state.
@@ -566,7 +575,7 @@ impl Server {
                 Ok(())
             }
             Journal::BranchCreate(wb) => {
-                if !self.branches.iter().any(|b| b.id == wb.id) && self.branches.len() < MAX_SHARED_BRANCHES {
+                if !self.branches.iter().any(|b| b.id == wb.id) {
                     let b = branch_from_wire(&self.state, wb, true)?;
                     if b.client < u32::MAX {
                         self.next_client = self.next_client.max(b.client.saturating_add(1));
@@ -636,6 +645,9 @@ impl Server {
                 Ok(())
             }
             Journal::BranchVersionSave { branch, version } => {
+                if branch.is_empty() {
+                    self.ensure_main_history();
+                }
                 if let Some(b) = self.branches.iter_mut().find(|b| b.id == branch) {
                     b.add_version(version)?;
                 }
@@ -842,8 +854,14 @@ impl Server {
         if branch_versions {
             self.branch_versions_capable.insert(id);
             outs.push(Outgoing::To(id, ServerMsg::BranchVersion(Box::new(BranchVersionEvent::Ready))));
-            for b in &self.branches {
-                outs.extend(self.history_messages(b).into_iter().map(|h| Outgoing::To(id, readable(ServerMsg::BranchVersion(Box::new(h)), reads))));
+            let lazy = hello_version.split_whitespace().any(|w| w == "lazy-versions");
+            if lazy {
+                self.ensure_main_history();
+            }
+            for b in self.branches.iter().filter(|b| lazy || !b.id.is_empty()) {
+                outs.extend(
+                    self.history_messages(b, lazy).into_iter().map(|h| Outgoing::To(id, readable(ServerMsg::BranchVersion(Box::new(h)), reads))),
+                );
             }
         } else {
             self.branch_versions_capable.remove(&id);
@@ -1317,6 +1335,7 @@ impl Server {
     fn wire_branches(&self) -> Vec<SharedBranch> {
         self.branches
             .iter()
+            .filter(|b| !b.id.is_empty())
             .filter_map(|b| {
                 let base_diff = diff_restoring(&self.state, b.base.document()).ok()?.changes;
                 let head_diff = diff_restoring(&b.base, b.head.document()).ok()?.changes;
@@ -1365,6 +1384,9 @@ impl Server {
     fn branches_fit_wire(&self, replace: Option<usize>, candidate: &BranchData) -> bool {
         let mut list: Vec<SharedBranch> = Vec::with_capacity(self.branches.len() + 1);
         for (i, b) in self.branches.iter().enumerate() {
+            if b.id.is_empty() {
+                continue;
+            }
             let item = if replace == Some(i) { candidate } else { b };
             let Some(wb) = self.wire_branch(item) else { return false };
             list.push(wb);
@@ -1506,7 +1528,7 @@ impl Server {
         if !valid_branch_id(&id) {
             return self.branch_reject(from, &id, "invalid branch id");
         }
-        if self.branches.len() >= MAX_SHARED_BRANCHES {
+        if self.active_count() >= MAX_SHARED_BRANCHES {
             return self.branch_reject(from, &id, format!("the session has the most shared branches it can keep ({MAX_SHARED_BRANCHES})"));
         }
         if self.branches.iter().any(|b| b.id == id) {
@@ -1796,7 +1818,7 @@ impl Server {
     /// within the message size limit (at least one, the last `done`). Saves, renames and updates
     /// from main keep every version within [`version_fits`](Self::version_fits); one that isn't
     /// (the limit was lowered since) goes by name only, `withheld`, never left out.
-    fn history_messages(&self, b: &BranchData) -> Vec<BranchVersionEvent> {
+    fn history_messages(&self, b: &BranchData, lazy: bool) -> Vec<BranchVersionEvent> {
         let chunk = |versions: Vec<SharedVersion>, withheld: Vec<String>, done: bool| BranchVersionEvent::History {
             branch: b.id.clone(),
             base_rev: b.base_rev,
@@ -1808,13 +1830,16 @@ impl Server {
         let mut out = Vec::new();
         let (mut versions, mut withheld, mut used) = (Vec::new(), Vec::new(), 0usize);
         for data in &b.versions {
-            let (v, held, n) = match wire_version(b, data) {
+            let (v, held, n) = match (!lazy).then(|| wire_version(b, data)).flatten() {
                 Some(v) if encoded_len(&v) <= room => {
                     let n = encoded_len(&v);
                     (v, None, n)
                 }
                 _ => {
-                    let v = name_only(data, room);
+                    let mut v = name_only(data, room);
+                    if lazy && encoded_len(&v) + encoded_len(&v.id) + data.description.len() + LIST_PREFIX <= room {
+                        v.description.clone_from(&data.description);
+                    }
                     let n = encoded_len(&v).saturating_add(encoded_len(&v.id));
                     (v, Some(data.id.clone()), n)
                 }
@@ -1852,6 +1877,21 @@ impl Server {
 
     fn branch_version_request(&mut self, from: u32, req: BranchVersionReq) -> Vec<Outgoing> {
         let (branch, id) = (req.branch().to_string(), req.version().to_string());
+        if let BranchVersionReq::Fetch { .. } = &req {
+            if let Some(b) = self.branches.iter().find(|b| b.id == branch)
+                && let Some(version) = b.versions.iter().find(|v| v.id == id).and_then(|v| wire_version(b, v))
+                && self.version_fits(b, &version)
+            {
+                return vec![Outgoing::To(
+                    from,
+                    readable(ServerMsg::BranchVersion(Box::new(BranchVersionEvent::Saved { branch, author: 0, version })), self.reads(from)),
+                )];
+            }
+            return self.version_reject(from, &branch, &id, "This version is unavailable.");
+        }
+        if branch.is_empty() {
+            self.ensure_main_history();
+        }
         if let Some(access) = self.limited.get(&from) {
             let why = if *access == Access::View { VIEW_ONLY } else { COMMENT_ONLY };
             return self.version_reject(from, &branch, &id, why);
@@ -1860,6 +1900,7 @@ impl Server {
             return self.version_reject(from, &branch, &id, "no such shared branch");
         };
         match req {
+            BranchVersionReq::Fetch { .. } => Vec::new(),
             BranchVersionReq::Save { base_rev, version, .. } => self.version_save(from, bi, base_rev, version),
             BranchVersionReq::Rename { name, description, .. } => {
                 let name = clean_version_text(&name, MAX_SHARED_VERSION_NAME, false);
@@ -1931,7 +1972,7 @@ impl Server {
         }
         let existing: Vec<&Document> =
             [b.head.document(), b.base.document(), self.state.document()].into_iter().chain(b.versions.iter().map(|o| o.doc.document())).collect();
-        if !self.branch_node_ids_ok(from, &v.diff, &existing, Some(&b.deleted)) {
+        if !self.branch_node_ids_ok(from, &v.diff, &existing, Some(if b.id.is_empty() { &self.deleted } else { &b.deleted })) {
             return reject("the version uses a node id outside your id space");
         }
         let Some((doc, _, _)) = self.apply_branch(&b.base, &v.diff) else {

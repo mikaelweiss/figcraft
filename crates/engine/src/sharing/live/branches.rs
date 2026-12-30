@@ -267,6 +267,11 @@ impl Session {
                 }
             }
         }
+        if let Some(id) = self.live.sessions.get_mut(&session_id).and_then(|l| l.open_branch.take())
+            && branches::open_tab(self, main_uid, &id).is_err()
+        {
+            self.message = Some("This branch is unavailable. Main is open.".into());
+        }
         if !resend.is_empty() {
             self.live.send(session_id, resend);
         }

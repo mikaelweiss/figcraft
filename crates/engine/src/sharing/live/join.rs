@@ -7,6 +7,22 @@ use super::{
     req_string, spec, string,
 };
 
+fn split_branch(link: &str) -> (&str, Option<&str>) {
+    if let Some((link, id)) = link.rsplit_once("&branch=")
+        && !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return (link, Some(id));
+    }
+    (link, None)
+}
+
+#[test]
+fn branch_is_local_to_join() {
+    assert_eq!(split_branch("invite&branch=fc_12"), ("invite", Some("fc_12")));
+}
+
 fn join(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "collab.join";
     let typed = match string(p, "code") {
@@ -27,10 +43,12 @@ pub(crate) fn join_library_main(s: &mut Session, link: &str, main: NodeId, from:
 
 fn join_on(s: &mut Session, typed: &str, layer: Option<NodeId>, library_main: Option<LibraryMain>) -> Result<Value> {
     const CMD: &str = "collab.join";
+    let (typed, branch) = split_branch(typed);
     let link = join_target(&s.prefs.publish_server, typed).map_err(|e| bad(CMD, e))?;
     let id = start_join(s, CMD, &link, None, None, None)?;
     if let Some(live) = s.live.sessions.get_mut(&id) {
         live.open_on = layer;
+        live.open_branch = branch.map(str::to_owned);
         live.library_main = library_main;
     }
     Ok(s.live.get(id).map_or(Value::Null, |l| s.summary(l)))

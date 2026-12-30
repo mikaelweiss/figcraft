@@ -197,12 +197,25 @@ impl Store {
     /// already started over): the hub then closes its session too, so everyone reconnects to what
     /// is on disk.
     pub fn replace(&mut self, file: &str, name: Option<&str>, snapshot: &[Change]) -> Result<(), (String, bool)> {
+        self.modify(file, name, Some(snapshot), None).map(|_| ())
+    }
+
+    pub(super) fn modify(
+        &mut self,
+        file: &str,
+        name: Option<&str>,
+        snapshot: Option<&[Change]>,
+        request: Option<figcraft_collab::message::DesignRequest>,
+    ) -> Result<(String, bool), (String, bool)> {
         let kept = |why: String| (why, false);
         let name = match name.map(clean_name) {
             Some(n) if n.is_empty() => return Err(kept("give the file a name".into())),
             n => n,
         };
         let entry = self.files.get(file).ok_or_else(|| kept("this file isn't on the server (it may have been removed)".into()))?;
+        if entry.log.as_ref().is_some_and(|log| !log.pending.is_empty()) || self.cut_short.iter().any(|f| f == file) {
+            return Err(kept("Wait for pending changes to save and try again.".into()));
+        }
         let listed = entry.meta.name.clone();
         let open = entry.log.as_ref().or(entry.parked.as_ref().map(|p| &p.log)).map(|l| l.generation);
         if let Some(why) = self.low_disk() {
@@ -216,13 +229,39 @@ impl Store {
             .unwrap_or(0)
             .checked_add(1)
             .ok_or_else(|| kept("the file's generation can't go any higher".into()))?;
-        let mut doc = self.uploaded(Cow::Borrowed(snapshot)).map_err(kept)?;
-        match &name {
-            Some(n) => doc.name = n.clone(),
-            None if clean_name(&doc.name).is_empty() => doc.name = listed,
-            None => {}
+
+        let (previous, state) = disk::decode_snapshot(&disk::read_capped(&dir.join(SNAPSHOT), self.snapshot_cap()).map_err(kept)?).map_err(kept)?;
+        let mut server = Server::restore(state, "", self.cfg.core).map_err(|e| kept(e.to_string()))?;
+        let journal = disk::read_log(&disk::read_capped(&dir.join(LOG), self.cfg.max_file_bytes).map_err(kept)?).map_err(kept)?;
+        if journal.generation != previous || journal.damaged.is_some() {
+            return Err(kept("Reopen the file to recover its edits first.".into()));
         }
-        let bytes = self.new_snapshot(doc, generation).map_err(kept)?;
+        for item in journal.entries {
+            server.replay(item).map_err(|e| kept(e.to_string()))?;
+        }
+        let mut result = String::new();
+        if let Some(snapshot) = snapshot {
+            let mut doc = self.uploaded(Cow::Borrowed(snapshot)).map_err(kept)?;
+            match &name {
+                Some(n) => doc.name = n.clone(),
+                None if clean_name(&doc.name).is_empty() => doc.name = listed,
+                None => {}
+            }
+
+            server.checkpoint(now()).map_err(kept)?;
+            server.replace_document(doc).map_err(kept)?;
+        } else if let Some(request) = request {
+            let (reply, changed) = server.design(request).map_err(kept)?;
+            if !changed {
+                return Ok((reply, false));
+            }
+            result = reply;
+        }
+        let state = server.state().map_err(|e| kept(e.to_string()))?;
+        let bytes = disk::encode_snapshot(generation, &state).map_err(kept)?;
+        if bytes.len() as u64 > self.cfg.max_file_bytes {
+            return Err(kept("File too large to save.".into()));
+        }
         // Every step but the last can be undone: the new snapshot is written aside, and the old
         // log kept under another name until the new snapshot is in place. A failure puts the old
         // log back; whatever stops that is finished before the file is next read (`finish_replace`).
@@ -255,7 +294,7 @@ impl Store {
         let t = now();
         let e = self.entry(file).map_err(|why| (why, true))?;
         e.bytes = (bytes.len() + LOG_HEADER) as u64;
-        e.meta.seq = 0;
+        e.meta.seq = server.seq();
         e.meta.updated = t;
         let before = e.meta.name.clone();
         if let Some(n) = name {
@@ -266,7 +305,7 @@ impl Store {
             return Err((format!("the file was replaced, but its description couldn't be updated: {err}"), true));
         }
         log::info!("event=replaced file={file} bytes={}", bytes.len());
-        Ok(())
+        Ok((result, true))
     }
 
     /// Drop `file`'s open session and one kept loaded: what is on disk is what opens next.

@@ -23,6 +23,7 @@ const MAX_RETRIES: u8 = 3;
 pub(super) struct KnownHistory {
     /// The versions the server holds, as far as this client knows (what it sent included): id →
     /// name and description.
+    remote: Vec<(String, String)>,
     known: BTreeMap<String, (String, String)>,
     /// The versions the server said it holds, in its order (what was sent may have been lost on
     /// the way): id, name and description.
@@ -67,6 +68,9 @@ fn tab_index(docs: &[DocState], main: u64, id: &str) -> Option<usize> {
 /// Branch `id`'s history as it is here: its tab's while it is open (the branch gets it before the
 /// next command), else the branch's.
 fn local_versions<'a>(docs: &'a [DocState], main: u64, id: &str) -> Option<&'a [Version]> {
+    if id.is_empty() {
+        return docs.iter().find(|d| d.uid == main).map(|d| d.versions.as_slice());
+    }
     if let Some(t) = tab_index(docs, main, id) {
         return docs.get(t).map(|d| d.versions.as_slice());
     }
@@ -76,6 +80,12 @@ fn local_versions<'a>(docs: &'a [DocState], main: u64, id: &str) -> Option<&'a [
 /// Change branch `id`'s history the same way in its tab (when open) and in the branch. What a peer
 /// did isn't an edit of yours: the file isn't marked changed.
 fn edit_versions(docs: &mut [DocState], main: u64, id: &str, f: impl Fn(&mut Vec<Version>)) {
+    if id.is_empty() {
+        if let Some(d) = docs.iter_mut().find(|d| d.uid == main) {
+            f(&mut d.versions);
+        }
+        return;
+    }
     if let Some(tab) = tab_index(docs, main, id).and_then(|t| docs.get_mut(t)) {
         f(&mut tab.versions);
         if tab.preview.as_ref().is_some_and(|p| !tab.versions.iter().any(|v| v.id == p.id)) {
@@ -152,6 +162,21 @@ fn requests(h: &mut KnownHistory, branch: &str, local: &[Version], base: &Replic
 }
 
 impl Session {
+    fn history_target(&self) -> Option<(SessionId, String)> {
+        let ds = self.ds().ok()?;
+        let (uid, id) = ds.branch_of.clone().unwrap_or((ds.uid, String::new()));
+        Some((self.live.doc(uid)?.id, id))
+    }
+    pub fn remote_versions(&self) -> Vec<(String, String)> {
+        let Some((session, branch)) = self.history_target() else { return Vec::new() };
+        self.live.sessions.get(&session).and_then(|l| l.branch_histories.get(&branch)).map(|h| h.remote.clone()).unwrap_or_default()
+    }
+    pub fn fetch_version(&mut self, id: String) {
+        if let Some((session, branch)) = self.history_target() {
+            self.live.send(session, [ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch, id }))]);
+        }
+    }
+
     /// The session tracks this branch's history across reconnects and after merge or archive.
     /// A newly shared branch has only its replica until the server confirms its creation.
     pub(crate) fn live_branch_history_shared(&self, main_uid: u64, id: &str) -> bool {
@@ -225,6 +250,7 @@ impl Session {
             BranchVersionEvent::Ready => {
                 if let Some(live) = self.live.sessions.get_mut(&session_id) {
                     live.shared_versions = true;
+                    live.branch_histories.entry(String::new()).or_default().base = Some(Replica::new(figcraft_collab::Document::new("")));
                     // Nothing goes out for a branch until its history on the server is in.
                     for h in live.branch_histories.values_mut() {
                         h.synced = false;
@@ -260,6 +286,7 @@ impl Session {
                 });
                 let here = local_versions(&self.docs, main_uid, &branch).is_some_and(|l| l.iter().any(|l| l.id == v.id));
                 let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) else { return };
+                h.remote.retain(|(id, _)| id != &v.id);
                 h.refused.remove(&v.id);
                 h.retries.remove(&v.id);
                 // A version this client couldn't take in isn't known here: it isn't deleted for
@@ -283,6 +310,9 @@ impl Session {
                     }
                 });
                 if let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) {
+                    if let Some((_, title)) = h.remote.iter_mut().find(|(i, _)| i == &id) {
+                        title.clone_from(&name);
+                    }
                     if let Some(known) = h.known.get_mut(&id) {
                         *known = (name.clone(), description.clone());
                     }
@@ -294,6 +324,7 @@ impl Session {
             BranchVersionEvent::Deleted { branch, id, .. } => {
                 edit_versions(&mut self.docs, main_uid, &branch, |list| list.retain(|l| l.id != id));
                 if let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) {
+                    h.remote.retain(|(i, _)| i != &id);
                     h.known.remove(&id);
                     h.confirmed.retain(|(i, ..)| *i != id);
                 }
@@ -362,6 +393,11 @@ impl Session {
         list.truncate(figcraft_format::MAX_VERSIONS);
         edit_versions(&mut self.docs, main_uid, branch, |l| l.clone_from(&list));
         if let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(branch)) {
+            h.remote = versions
+                .iter()
+                .filter(|v| withheld.contains(&v.id) && !list.iter().any(|l| l.id == v.id))
+                .map(|v| (v.id.clone(), v.name.clone()))
+                .collect();
             h.refused.retain(|id| !confirmed.iter().any(|(i, ..)| i == id));
             h.known = confirmed.iter().map(|(id, name, description)| (id.clone(), (name.clone(), description.clone()))).collect();
             h.confirmed = confirmed;

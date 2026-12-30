@@ -96,6 +96,23 @@ pub(crate) fn header(app: &mut FigApp, ui: &mut Ui) {
         let mut x = bar.min.x + PAD;
         panel_button(app, ui, place(x, BUTTON), true);
         x += BUTTON + GAP;
+        let main = figcraft_engine::branches::file_tab(&app.session);
+        let branch = app
+            .session
+            .ds()
+            .ok()
+            .and_then(|d| d.branch_of.as_ref())
+            .and_then(|(_, id)| app.session.docs.get(main)?.branches.iter().find(|b| &b.id == id))
+            .map(|b| b.name.clone())
+            .unwrap_or_else(|| tr("Main").to_string());
+        let width = (end - GAP - x).clamp(0.0, 120.0);
+        if width >= NAME_MIN {
+            let button = egui::Button::new(branch).truncate().frame(false);
+            if ui.put(place(x, width), button).on_hover_text(tr("Branches and version history")).clicked() {
+                crate::versions::open(app);
+            }
+            x += width + GAP;
+        }
         let free = (end - GAP - x).max(0.0);
         let page_w = Some(crate::page_switcher::room(app, ui, bar.width(), 0.0)).filter(|w| *w <= free).unwrap_or(0.0);
         let name_room = free - page_w - GAP;
