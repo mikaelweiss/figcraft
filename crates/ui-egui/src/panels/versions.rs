@@ -20,6 +20,7 @@ use crate::widgets::{self, flip_rect, flip_x, rtl, start_align};
 #[derive(Default)]
 pub struct VersionUi {
     pub open: bool,
+    pending: Option<String>,
     /// The save form (new version) or the edit form of a version.
     pub form: Option<Form>,
     /// The version waiting for delete confirmation.
@@ -172,6 +173,10 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
             ui.add_space(8.0);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
+        if app.session.ds().is_ok_and(|d| d.branch_of.is_some()) && widgets::button(ui, tr("Main"), true, false).clicked() {
+            let index = figcraft_engine::branches::file_tab(&app.session);
+            app.run("doc.switch", json!({"index":index}));
+        }
         for b in &branches {
             if let Some(a) = branch_row(ui, b) {
                 action = Some(a);
@@ -190,6 +195,15 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
         ui.add_space(4.0);
         if current_row(ui, !rows.is_empty(), previewing.is_none()) {
             action = Some(Action::ExitPreview);
+        }
+        if app.ui.versions.pending.as_ref().is_some_and(|id| rows.iter().any(|v| &v.id == id)) {
+            action = app.ui.versions.pending.take().map(Action::Preview);
+        }
+        for (id, name) in app.session.remote_versions().into_iter().rev() {
+            if widgets::button(ui, &name, true, false).clicked() {
+                app.ui.versions.pending = Some(id.clone());
+                app.session.fetch_version(id);
+            }
         }
         let last = rows.len().saturating_sub(1);
         let mut i = 0;

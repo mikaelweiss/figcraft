@@ -17,7 +17,7 @@ fn doc() -> (Document, NodeId) {
 
 fn hello(name: &str) -> Hello {
     let ClientMsg::Hello(h) = Client::hello("f", "tok", name, "#3366FF") else { panic!("not a hello") };
-    h
+    Hello { client_version: h.client_version.replace("lazy-versions", ""), ..h }
 }
 
 fn rect(id: NodeId, parent: NodeId) -> Change {
@@ -251,4 +251,68 @@ fn a_history_larger_than_one_message_is_sent_whole_in_parts() {
     assert!(parts.len() > 1, "more than one message");
     assert!(parts.iter().rev().skip(1).all(|(_, done)| !done) && parts.last().is_some_and(|(_, done)| *done));
     assert_eq!(parts.into_iter().flat_map(|(v, _)| v).collect::<Vec<_>>(), names, "every version, in order");
+}
+
+#[test]
+fn native_history_is_lazy_and_merge_keeps_main_across_restart() {
+    use crate::message::DesignRequest;
+    let (mut server, _, _) = with_branch();
+    let request = |action: &str, branch: &str, id: &str| DesignRequest {
+        action: action.into(),
+        branch: branch.into(),
+        name: id.into(),
+        version: id.into(),
+        time: 42,
+        base: Vec::new(),
+        head: Vec::new(),
+    };
+    server.design(request("commit", "", "original")).unwrap();
+    server.design(request("commit", "b1", "variant")).unwrap();
+    let mut main = server.document().clone();
+    main.name = "Later".into();
+    server.replace_document(main).unwrap();
+    server.design(request("merge", "b1", "merged")).unwrap();
+    let mut server = Server::restore(server.state().unwrap(), "tok", Limits::default()).unwrap();
+    assert_eq!(server.document().name, "Later");
+    let mut h = hello("New");
+    h.client_version.push_str(" lazy-versions");
+    let (id, out) = server.join(h).unwrap();
+    let mut names = Vec::new();
+    for msg in out {
+        if let Outgoing::To(_, ServerMsg::BranchVersion(e)) = msg
+            && let BranchVersionEvent::History { versions, .. } = *e
+        {
+            for v in versions {
+                assert!(v.diff.is_empty());
+                names.push(v.id);
+            }
+        }
+    }
+    names.sort();
+    assert_eq!(names, ["merged", "original", "variant"]);
+    let fetch = BranchVersionReq::Fetch { branch: String::new(), id: "original".into() };
+    assert!(server.receive(id,ClientMsg::BranchVersion(Box::new(fetch))).iter().any(|msg|matches!(msg,Outgoing::To(_,ServerMsg::BranchVersion(ev)) if matches!(ev.as_ref(),BranchVersionEvent::Saved{version,..} if !version.diff.is_empty()))));
+}
+
+#[test]
+fn closed_branches_survive_restart_without_using_active_slots() {
+    use crate::message::{DesignRequest, MAX_SHARED_BRANCHES};
+    let mut server = Server::new(doc().0, "tok", Limits::default());
+    for i in 0..=MAX_SHARED_BRANCHES {
+        for action in ["create", "archive"] {
+            server
+                .design(DesignRequest {
+                    action: action.into(),
+                    branch: format!("b{i}"),
+                    name: "Design".into(),
+                    version: String::new(),
+                    time: 1,
+                    base: vec![],
+                    head: vec![],
+                })
+                .unwrap();
+        }
+    }
+    let server = Server::restore(server.state().unwrap(), "tok", Limits::default()).unwrap();
+    assert_eq!(server.state().unwrap().branches.len(), MAX_SHARED_BRANCHES + 1);
 }

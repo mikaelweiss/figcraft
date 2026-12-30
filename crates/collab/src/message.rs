@@ -77,6 +77,12 @@ pub const LIBRARY_NOTICES: &str = "library-notices";
 /// clients that say so (older ones keep a branch's history on their own computer).
 pub const BRANCH_VERSIONS: &str = "branch-versions";
 
+/// The word a client puts in its [`Hello::client_version`] when it loads a version's contents
+/// only when it needs them ([`BranchVersionReq::Fetch`]): a server then sends it the histories of
+/// main and of every branch by name ([`BranchVersionEvent::History`]'s `withheld`), so joining a
+/// file with a long history stays quick. Older clients get every version whole, branches only.
+pub const LAZY_VERSIONS: &str = "lazy-versions";
+
 /// The word a client puts in its managing or hosting connection's `client_version` when it reads
 /// [`AdminReply::LinksWithExpiry`] and [`AdminReply::LinkWithExpiry`]: a server tells a link's
 /// expiry ([`LinkInfo::expires`]) only to clients that say so (older ones get the link without it).
@@ -139,7 +145,7 @@ pub const PLUGIN_INSTALLS: &str = "plugin-installs";
 /// The `client_version` this build announces: its version, then what it reads beyond the protocol.
 pub fn client_version() -> String {
     format!(
-        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
+        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} {LAZY_VERSIONS} {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -835,6 +841,9 @@ pub enum Admin {
     /// `name` is given. Whoever is in it is disconnected to reconnect with the same link, and
     /// loads the new document whole. Servers older than this request can't read it.
     Replace { file: String, name: Option<String>, snapshot: Vec<Change> },
+    /// A branch or history request for `file` ([`DesignRequest`]), applied as one step to the file
+    /// as saved: [`AdminReply::Design`]. Servers older than this request can't read it.
+    Design { file: String, request: DesignRequest },
 }
 
 impl Admin {
@@ -847,6 +856,26 @@ impl Admin {
             None => Admin::CreateLink { file, access, label },
         }
     }
+}
+
+/// What an [`Admin::Design`] asks for (see [`Server::design`](crate::Server::design)).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DesignRequest {
+    /// `republish`, `create`, `import`, `commit`, `publish`, `review`, `merge`, `archive`,
+    /// `branches` or `history`.
+    pub action: String,
+    /// The branch's id; empty for main.
+    pub branch: String,
+    /// A new branch's name, a version's name or a republished file's name.
+    pub name: String,
+    /// The id a new version gets.
+    pub version: String,
+    /// When it happens (seconds since 1970, UTC).
+    pub time: u64,
+    /// A branch's starting point as a snapshot (empty: main as it is).
+    pub base: Vec<Change>,
+    /// A branch's or main's new contents as a snapshot (empty: as they are).
+    pub head: Vec<Change>,
 }
 
 /// The most files an [`AdminReply::Team`] lists (the most recently changed ones).
@@ -1087,6 +1116,8 @@ pub enum AdminReply {
     /// ([`ServerReads::words`]): sent only to clients that announce [`REPEAT`], so a publish upload
     /// from one carries what the server reads (an older server answers `Ready` or `ReadyGuid`).
     ReadyWith(Vec<String>),
+    /// An [`Admin::Design`] request's answer, as JSON: `{}` after a change, else what it lists.
+    Design(String),
 }
 
 /// A file with what its operator moderates by.
@@ -1859,13 +1890,22 @@ pub enum BranchVersionReq {
         branch: String,
         id: String,
     },
+    /// Send version `id` whole, as a [`BranchVersionEvent::Saved`] to the asker alone (a client
+    /// that announced [`LAZY_VERSIONS`] got it by name only).
+    Fetch {
+        branch: String,
+        id: String,
+    },
 }
 
 impl BranchVersionReq {
     /// The branch this request targets.
     pub fn branch(&self) -> &str {
         match self {
-            BranchVersionReq::Save { branch, .. } | BranchVersionReq::Rename { branch, .. } | BranchVersionReq::Delete { branch, .. } => branch,
+            BranchVersionReq::Save { branch, .. }
+            | BranchVersionReq::Rename { branch, .. }
+            | BranchVersionReq::Delete { branch, .. }
+            | BranchVersionReq::Fetch { branch, .. } => branch,
         }
     }
 
@@ -1873,7 +1913,7 @@ impl BranchVersionReq {
     pub fn version(&self) -> &str {
         match self {
             BranchVersionReq::Save { version, .. } => &version.id,
-            BranchVersionReq::Rename { id, .. } | BranchVersionReq::Delete { id, .. } => id,
+            BranchVersionReq::Rename { id, .. } | BranchVersionReq::Delete { id, .. } | BranchVersionReq::Fetch { id, .. } => id,
         }
     }
 }

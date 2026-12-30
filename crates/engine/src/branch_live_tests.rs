@@ -42,6 +42,7 @@ fn a_branch_merges_into_the_session_as_one_synced_edit() {
     let (f, r) = frame_and_rect(room.server.document());
     let you = me(room.s(0));
     let id = ok(room.s(0), "branch.create", json!({"name": "Explore"}))["id"].as_str().unwrap().to_string();
+    assert_eq!(room.s(0).live_summary()["branch"], id);
     // On the branch tab: a recolour, a new layer and a new style.
     ok(room.s(0), "fill.set", json!({"ids": [r], "color": "#FF0000"}));
     let made = NodeId(ok(room.s(0), "shape.rectangle", json!({"x": 900, "y": 900, "width": 10, "height": 10}))["id"].as_u64().unwrap());
@@ -879,7 +880,7 @@ fn rejected_merge_batch_leaves_shared_branch_active() {
 }
 
 #[test]
-fn refused_branch_create_clears_shared_flag_and_surfaces_reason() {
+fn branch_create_past_the_open_branch_cap_is_refused_until_one_closes() {
     let mut room = Room::new(base(), 2, 41);
     room.settle();
     let main0 = room.s(0).active;
@@ -891,11 +892,17 @@ fn refused_branch_create_clears_shared_flag_and_surfaces_reason() {
     }
     ok(room.s(0), "doc.switch", json!({"index": main0}));
     let main_uid = room.s(0).docs[main0].uid;
-    // One more branch exceeds the server cap (64): server rejects it with an explicit notice.
-    let extra = ok(room.s(0), "branch.create", json!({"name": "OverCap"}))["id"].as_str().unwrap().to_string();
+    // One more open branch exceeds the server cap (64): refused at once, with the reason.
+    let over = room.s(0).execute("branch.create", &json!({"name": "OverCap"}));
+    assert!(matches!(over, Err(crate::EngineError::Disabled(..))), "{over:?}");
+    // A closed branch frees its place: archive one and another can be made.
+    let first = room.s(0).docs[main0].branches[0].id.clone();
+    ok(room.s(0), "branch.archive", json!({"id": first}));
     room.settle();
-    assert!(!room.s(0).live_branch_shared(main_uid, &extra), "refused branch must not stay marked shared");
-    assert!(room.s(0).message.as_deref().is_some_and(|m| m.contains("wasn't synced")));
+    ok(room.s(0), "doc.switch", json!({"index": main0}));
+    let made = ok(room.s(0), "branch.create", json!({"name": "AfterArchive"}))["id"].as_str().unwrap().to_string();
+    room.settle();
+    assert!(room.s(0).live_branch_shared(main_uid, &made), "the server takes it");
 }
 
 #[test]
@@ -1238,4 +1245,26 @@ fn versions_too_large_for_a_lowered_limit_stay_with_everyone_after_a_restart() {
     assert_eq!(branch_history(room.s(1), &id), names);
     let kept = room.server.state().unwrap();
     assert_eq!(kept.branch_versions[0].versions.len(), 3, "the server didn't lose it either");
+}
+
+#[test]
+fn joining_a_branch_link_opens_the_branch_of_the_original_file() {
+    use figcraft_collab::message::{BranchStatus, ServerMsg, SharedBranch};
+    let (mut s, script) = session();
+    ok(&mut s, "collab.join", json!({"link":"figcraft://join?host=a:1&file=f&token=t&branch=fc_123"}));
+    let (_, id, welcome) = serve_as(&Document::new("Original"), Access::Edit);
+    let branch = SharedBranch {
+        id: "fc_123".into(),
+        name: "Variant".into(),
+        time: 1,
+        client: 2,
+        status: BranchStatus::Active,
+        rev: 0,
+        base_diff: vec![],
+        head_diff: vec![],
+    };
+    push(&script, vec![Event::Welcome { info: info(Role::Guest, id), peers: vec![] }, welcome, Event::Sync(ServerMsg::Branches(vec![branch]))]);
+    s.live_poll();
+    assert_eq!(s.live_summary()["branch"], "fc_123");
+    assert_eq!(s.doc().unwrap().name, "Original");
 }

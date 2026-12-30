@@ -664,3 +664,33 @@ fn a_replace_cut_short_by_a_crash_is_undone_when_the_server_starts() {
     assert_eq!(page_name(&restored), "Edited", "the old log is put back, with every saved edit");
     assert!(!folder.join(LOG_REPLACED).exists() && !disk::temp_of(&folder.join(SNAPSHOT)).exists());
 }
+
+#[test]
+fn replacing_the_main_document_preserves_both_histories_on_disk() {
+    use figcraft_collab::message::{Admin, AdminReply, DesignRequest};
+    let dir = TempDir::new("histories");
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let (file, _, _) = publish(&mut store, "Original");
+    for (action, branch, name) in [("create", "b1", "Explore"), ("commit", "b1", "Option"), ("commit", "", "Start")] {
+        let request = DesignRequest {
+            action: action.into(),
+            branch: branch.into(),
+            name: name.into(),
+            version: name.into(),
+            time: 1,
+            base: vec![],
+            head: vec![],
+        };
+        let result = store.admin("127.0.0.1".parse().unwrap(), Admin::Design { file: file.clone(), request }, &|_| None);
+        assert!(matches!(result.reply, AdminReply::Design(_)));
+    }
+    store.replace(&file, None, &snapshot(doc("Updated"))).unwrap();
+    drop(store);
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let state = store.open(&file).unwrap().state().unwrap();
+    assert_eq!(state.branches[0].id, "b1");
+    for (branch, name) in [("b1", "Option"), ("", "Start")] {
+        let history = state.branch_versions.iter().find(|h| h.branch == branch).unwrap();
+        assert_eq!(history.versions[0].name, name);
+    }
+}
