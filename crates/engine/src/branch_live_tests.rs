@@ -42,6 +42,7 @@ fn a_branch_merges_into_the_session_as_one_synced_edit() {
     let (f, r) = frame_and_rect(room.server.document());
     let you = me(room.s(0));
     let id = ok(room.s(0), "branch.create", json!({"name": "Explore"}))["id"].as_str().unwrap().to_string();
+    assert_eq!(room.s(0).live_summary()["branch"], id);
     // On the branch tab: a recolour, a new layer and a new style.
     ok(room.s(0), "fill.set", json!({"ids": [r], "color": "#FF0000"}));
     let made = NodeId(ok(room.s(0), "shape.rectangle", json!({"x": 900, "y": 900, "width": 10, "height": 10}))["id"].as_u64().unwrap());
@@ -1238,4 +1239,26 @@ fn versions_too_large_for_a_lowered_limit_stay_with_everyone_after_a_restart() {
     assert_eq!(branch_history(room.s(1), &id), names);
     let kept = room.server.state().unwrap();
     assert_eq!(kept.branch_versions[0].versions.len(), 3, "the server didn't lose it either");
+}
+
+#[test]
+fn joining_a_branch_link_opens_the_branch_of_the_original_file() {
+    use figcraft_collab::message::{BranchStatus, ServerMsg, SharedBranch};
+    let (mut s, script) = session();
+    ok(&mut s, "collab.join", json!({"link":"figcraft://join?host=a:1&file=f&token=t&branch=fc_123"}));
+    let (_, id, welcome) = serve_as(&Document::new("Original"), Access::Edit);
+    let branch = SharedBranch {
+        id: "fc_123".into(),
+        name: "Variant".into(),
+        time: 1,
+        client: 2,
+        status: BranchStatus::Active,
+        rev: 0,
+        base_diff: vec![],
+        head_diff: vec![],
+    };
+    push(&script, vec![Event::Welcome { info: info(Role::Guest, id), peers: vec![] }, welcome, Event::Sync(ServerMsg::Branches(vec![branch]))]);
+    s.live_poll();
+    assert_eq!(s.live_summary()["branch"], "fc_123");
+    assert_eq!(s.doc().unwrap().name, "Original");
 }

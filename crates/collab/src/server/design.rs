@@ -92,7 +92,7 @@ impl Server {
                     return Err("Main changed. Publish to a branch and review the changes.".into());
                 }
                 let mut doc = Replica::from_snapshot(r.head).map_err(err)?.into_document();
-                doc.name = self.document().name.clone();
+                doc.name = if r.name.trim().is_empty() { self.document().name.clone() } else { r.name.clone() };
                 self.checkpoint(r.time)?;
                 self.replace_document(doc)?;
             }
@@ -129,6 +129,11 @@ impl Server {
                 self.next_client = self.next_client.max(b.head.document().highest_id_space()).saturating_add(1);
                 self.branches.push(b);
             }
+            "branches" => {
+                let branches: Vec<_> =
+                    self.branches.iter().filter(|b| !b.id.is_empty()).map(|b| json!({"id":b.id,"name":b.name,"status":b.status})).collect();
+                return Ok((json!({"branches":branches}).to_string(), false));
+            }
             "history" => {
                 let b = self.branches.iter().find(find).ok_or("Branch unavailable")?;
                 let versions: Vec<_> = b.versions.iter().rev().map(|v| json!({"id":v.id,"name":v.name,"time":v.time})).collect();
@@ -159,7 +164,24 @@ impl Server {
                     self.branches[i].status = BranchStatus::Archived;
                 } else {
                     let plan = plan(b.base.document(), b.head.document(), self.document()).map_err(err)?;
-                    let conflicts: Vec<_> = plan.conflicts.iter().map(|c| c.key.to_string()).collect();
+                    let conflicts: Vec<_> = plan
+                        .conflicts
+                        .iter()
+                        .map(|c| {
+                            use crate::merge::Key;
+                            match &c.key {
+                                Key::Node(id, _) | Key::Field(id, _, _) | Key::Layer(id) => {
+                                    let layer =
+                                        b.head.document().node(*id).or_else(|| self.document().node(*id)).map_or("Layer", |node| node.name.as_str());
+                                    let key = c.key.to_string();
+                                    let property = key.split_once('/').map_or("layer", |(_, p)| p);
+                                    format!("{layer} ({property})")
+                                }
+                                Key::Doc(_) => "Document settings".into(),
+                                Key::Entry(_) => "Shared file resource".into(),
+                            }
+                        })
+                        .collect();
                     if !conflicts.is_empty() || r.action == "review" {
                         return Ok((json!({"conflicts":conflicts}).to_string(), false));
                     }

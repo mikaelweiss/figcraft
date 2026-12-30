@@ -319,7 +319,10 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(disabled(CMD, "this tab is a branch: make branches from the main file"));
     }
     let live = s.live_client_id(CMD, ds.uid)?;
-    if ds.branches.len() >= figcraft_format::MAX_BRANCHES {
+    if live.is_some() && ds.branches.iter().filter(|b| b.state == BranchState::Active).count() >= figcraft_collab::message::MAX_SHARED_BRANCHES {
+        return Err(disabled(CMD, "Merge or archive a branch before creating another."));
+    }
+    if live.is_none() && ds.branches.len() >= figcraft_format::MAX_BRANCHES {
         return Err(disabled(CMD, format!("the file has the most branches it can keep ({})", figcraft_format::MAX_BRANCHES)));
     }
     let name =

@@ -525,6 +525,13 @@ impl Session {
 
     /// The active document's session as JSON (`collab.peers`), with every session in brief.
     pub fn live_summary(&self) -> Value {
+        if let Some((main, id)) = self.ds().ok().and_then(|d| d.branch_of.as_ref())
+            && let Some(live) = self.live.doc(*main)
+        {
+            let mut summary = self.summary(live);
+            summary["branch"] = json!(id);
+            return summary;
+        }
         self.summary(self.live())
     }
 

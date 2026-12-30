@@ -180,6 +180,7 @@ pub struct Live {
     branch_histories: BTreeMap<String, branch_versions::KnownHistory>,
     /// Shared-branch merges waiting for their main `ClientMsg::Changes` batch (`batch_id`) to be
     /// accepted by the server before marking the branch `Merged` (`batch_id` -> `branch_id`).
+    refused_write: bool,
     pending_merges: BTreeMap<u64, String>,
     /// Batch id of the most recent main-document `ClientMsg::Changes` sent in this session.
     last_batch: Option<u64>,
@@ -306,7 +307,9 @@ impl Live {
     /// Where your changes stand on their way to the server; `None` when nothing of yours goes to
     /// one (no session, a session this app hosts, or one you only view).
     pub fn upload(&self) -> Option<Upload> {
-        let changes = self.client.as_ref().map_or(0, Client::pending);
+        let changes = self.client.as_ref().map_or(0, Client::pending)
+            + self.branch_replicas.values().map(|b| b.pending.len() + usize::from(!b.confirmed_on_server)).sum::<usize>()
+            + self.branch_histories.values().map(branch_versions::KnownHistory::pending).sum::<usize>();
         let (sent, total) = self.upload_bytes;
         let publishing = self.publishing();
         let joined = self.role() == Some(Role::Guest) || publishing || self.published.is_some() || self.publish_failed;
@@ -319,6 +322,9 @@ impl Live {
             _ if sent < total => Some(Upload::Uploading { sent, total }),
             Status::Connecting if publishing && self.published.is_none() => {
                 Some(if total == 0 { Upload::Preparing } else { Upload::Waiting { changes: 0 } })
+            }
+            _ if self.refused_write => {
+                Some(Upload::Failed { reason: "A branch change or version was refused. Review your changes before continuing.".into() })
             }
             _ if changes > 0 => Some(Upload::Waiting { changes }),
             _ => Some(Upload::Saved),

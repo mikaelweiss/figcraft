@@ -46,6 +46,10 @@ pub(super) struct KnownHistory {
 }
 
 impl KnownHistory {
+    pub(super) fn pending(&self) -> usize {
+        self.known.iter().filter(|(id, (n, d))| self.confirmed(id) != Some((n, d))).count()
+            + self.confirmed.iter().filter(|(id, ..)| !self.known.contains_key(id)).count()
+    }
     fn confirmed(&self, id: &str) -> Option<(&String, &String)> {
         self.confirmed.iter().find(|(i, ..)| i == id).map(|(_, n, d)| (n, d))
     }
@@ -203,6 +207,9 @@ impl Session {
             out.extend(requests(h, &id, local, &base).into_iter().map(|r| ClientMsg::BranchVersion(Box::new(r))));
         }
         if !out.is_empty() {
+            if let Some(live) = self.live.sessions.get_mut(&session_id) {
+                live.refused_write = false;
+            }
             self.live.send(session_id, out);
         }
     }
@@ -341,6 +348,9 @@ impl Session {
                 }
                 h.retries.remove(&id);
                 h.refused.insert(id);
+                if let Some(live) = self.live.sessions.get_mut(&session_id) {
+                    live.refused_write = true;
+                }
                 self.message = Some(format!("A branch version stays on this computer: {reason}"));
             }
         }
@@ -360,7 +370,7 @@ impl Session {
         for sv in versions {
             let here = local.iter().find(|v| v.id == sv.id);
             let before = h.confirmed(&sv.id);
-            if withheld.contains(&sv.id) {
+            if withheld.contains(&sv.id) && here.is_none() {
                 // Its name may be cut short and its description left out: what this client last
                 // had from the server (or has) stands.
                 let Some((name, description)) = before.or(here.map(|v| (&v.name, &v.description))) else { continue };

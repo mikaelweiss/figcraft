@@ -86,6 +86,7 @@ impl Session {
             head_diff: head_diff.changes,
         };
         if let Some(live) = self.live.sessions.get_mut(&session_id) {
+            live.refused_write = false;
             live.branch_replicas.insert(
                 branch.id.clone(),
                 SyncedBranch {
@@ -427,6 +428,7 @@ impl Session {
 
     fn handle_branch_rejected(&mut self, session_id: SessionId, main_uid: u64, id: &str, reason: &str) {
         let Some(live) = self.live.sessions.get_mut(&session_id) else { return };
+        live.refused_write = true;
         let Some(sb) = live.branch_replicas.get_mut(id) else {
             self.message = Some(format!("Shared branch change refused: {reason}"));
             return;

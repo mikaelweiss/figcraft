@@ -293,3 +293,26 @@ fn native_history_is_lazy_and_merge_keeps_main_across_restart() {
     let fetch = BranchVersionReq::Fetch { branch: String::new(), id: "original".into() };
     assert!(server.receive(id,ClientMsg::BranchVersion(Box::new(fetch))).iter().any(|msg|matches!(msg,Outgoing::To(_,ServerMsg::BranchVersion(ev)) if matches!(ev.as_ref(),BranchVersionEvent::Saved{version,..} if !version.diff.is_empty()))));
 }
+
+#[test]
+fn closed_branches_survive_restart_without_using_active_slots() {
+    use crate::message::{DesignRequest, MAX_SHARED_BRANCHES};
+    let mut server = Server::new(doc().0, "tok", Limits::default());
+    for i in 0..=MAX_SHARED_BRANCHES {
+        for action in ["create", "archive"] {
+            server
+                .design(DesignRequest {
+                    action: action.into(),
+                    branch: format!("b{i}"),
+                    name: "Design".into(),
+                    version: String::new(),
+                    time: 1,
+                    base: vec![],
+                    head: vec![],
+                })
+                .unwrap();
+        }
+    }
+    let server = Server::restore(server.state().unwrap(), "tok", Limits::default()).unwrap();
+    assert_eq!(server.state().unwrap().branches.len(), MAX_SHARED_BRANCHES + 1);
+}
