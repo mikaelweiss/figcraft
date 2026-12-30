@@ -279,8 +279,8 @@ impl Backend for Store {
             Admin::Web => AdminReply::Web { web: self.cfg.hosting.web.clone() }.into(),
             // The hub removes people itself (it knows who is connected); it never asks the store.
             Admin::RemovePeer { .. } => failed("removing someone from a file is done by the server's hub".into()),
-            // Its open session is closed whenever the store let it go, so everyone in it
-            // reconnects to what is on disk.
+            // A request that changed the file closes its open session, so everyone in it
+            // reconnects to what is on disk (the hub saves versions in an open file itself).
             Admin::Design { file, request } => {
                 let (reply, reset) = match self.modify(&file, None, None, Some(request)) {
                     Ok((json, reset)) => (AdminReply::Design(json), reset),
@@ -288,6 +288,8 @@ impl Backend for Store {
                 };
                 Handled { reply, revoked: Vec::new(), removed: None, blocked: None, replaced: reset.then_some(file) }
             }
+            // Its open session is closed whenever the store let it go, so everyone in it
+            // reconnects to what is on disk.
             Admin::Replace { file, name, snapshot } => {
                 let (reply, reset) = match self.replace(&file, name.as_deref(), &snapshot) {
                     Ok(()) => (AdminReply::Done, true),

@@ -412,21 +412,16 @@ impl Server {
             deleted: self.deleted.clone(),
             deleted_guids: self.deleted_guids.clone(),
             deleted_repeats: self.deleted_repeats.clone(),
-            branch_deleted_repeats: self.branches.iter().map(|b| (b.id.clone(), b.head_deleted_repeats.clone())).collect(),
+            branch_deleted_repeats: self.saved_branches().map(|b| (b.id.clone(), b.head_deleted_repeats.clone())).collect(),
             removed: self.removed.clone(),
             log: self.log.iter().cloned().collect(),
             branches: self.wire_branches(),
-            branch_versions: self
-                .branches
-                .iter()
-                .filter(|b| !b.id.is_empty() || !b.versions.is_empty())
-                .map(|b| BranchHistory { branch: b.id.clone(), versions: wire_versions(b) })
-                .collect(),
+            branch_versions: self.saved_branches().map(|b| BranchHistory { branch: b.id.clone(), versions: wire_versions(b) }).collect(),
             // Every branch gets an entry, empty map included: presence is how a later restore
             // tells a current snapshot (whose recorded tombstones are authoritative) from a
             // legacy one that carries none and must infer from the wire diffs.
-            branch_deleted_guids: self.branches.iter().map(|b| (b.id.clone(), b.head_deleted_guids.clone())).collect(),
-            branch_base_deleted_guids: self.branches.iter().map(|b| (b.id.clone(), b.base_deleted_guids.clone())).collect(),
+            branch_deleted_guids: self.saved_branches().map(|b| (b.id.clone(), b.head_deleted_guids.clone())).collect(),
+            branch_base_deleted_guids: self.saved_branches().map(|b| (b.id.clone(), b.base_deleted_guids.clone())).collect(),
         })
     }
 
@@ -854,7 +849,7 @@ impl Server {
         if branch_versions {
             self.branch_versions_capable.insert(id);
             outs.push(Outgoing::To(id, ServerMsg::BranchVersion(Box::new(BranchVersionEvent::Ready))));
-            let lazy = hello_version.split_whitespace().any(|w| w == "lazy-versions");
+            let lazy = hello_version.split_whitespace().any(|w| w == crate::message::LAZY_VERSIONS);
             if lazy {
                 self.ensure_main_history();
             }

@@ -1,15 +1,28 @@
-use super::*;
+use super::{
+    BTreeMap, BTreeSet, BranchData, BranchStatus, BranchVersionEvent, Change, Document, Error, Journal, MAX_SHARED_BRANCHES, MAX_SHARED_VERSION_NAME,
+    MAX_SHARED_VERSIONS, Outgoing, Replica, Server, ServerMsg, SharedBranch, VersionData, branch_from_wire, clean_branch_name, clean_version_text,
+    diff_restoring, new_session_id, valid_branch_id, wire_version,
+};
 use crate::merge::{Side, plan};
 use crate::message::DesignRequest;
 use serde_json::json;
 
 impl Server {
+    /// The branches a saved state keeps: every shared branch, and main's history once it has a
+    /// version (until then it is only a placeholder a join or request made).
+    pub(super) fn saved_branches(&self) -> impl Iterator<Item = &BranchData> {
+        self.branches.iter().filter(|b| !b.id.is_empty() || !b.versions.is_empty())
+    }
+
+    /// Open branches: merged and archived ones don't count toward [`MAX_SHARED_BRANCHES`].
     pub(super) fn active_count(&self) -> usize {
         self.branches.iter().filter(|b| b.status == BranchStatus::Active).count()
     }
 
-    // The empty id cannot identify a branch. Main's history has a fixed base independent
-    // of the moving main document, including across journal replay and compaction.
+    /// Main's history: kept as a closed branch under the empty id (no shared branch can have
+    /// it), so versions of main sync, journal and restore as a branch's do. Its base is an empty
+    /// document, fixed whatever main becomes, so each version stays readable after main moves on,
+    /// across journal replay and compaction.
     pub(super) fn ensure_main_history(&mut self) {
         if self.branches.iter().any(|b| b.id.is_empty()) {
             return;
@@ -34,6 +47,7 @@ impl Server {
         });
     }
 
+    /// Keep main as it is now in main's history ("Before republishing"), before it is replaced.
     pub fn checkpoint(&mut self, time: u64) -> Result<(), String> {
         self.ensure_main_history();
         let r = DesignRequest {
@@ -48,6 +62,8 @@ impl Server {
         self.commit_design("", &r.name, &r, self.state.clone())
     }
 
+    /// Make `doc` main in a new session (everyone reconnects to it), keeping every branch and
+    /// history. Refused when the branches, diffed from the new main, would be too large to send.
     pub fn replace_document(&mut self, doc: Document) -> Result<(), String> {
         self.state = Replica::new(doc);
         self.next_client = self.next_client.max(self.document().highest_id_space().saturating_add(1));
@@ -65,6 +81,7 @@ impl Server {
         Ok(())
     }
 
+    /// Add `doc` to the history of branch `id` (empty: main) as version `r.version` named `name`.
     fn commit_design(&mut self, id: &str, name: &str, r: &DesignRequest, doc: Replica) -> Result<(), String> {
         let b = self.branches.iter().find(|b| b.id == id).ok_or("Branch unavailable")?;
         let name = clean_version_text(name, MAX_SHARED_VERSION_NAME, false);
@@ -80,7 +97,40 @@ impl Server {
         Ok(())
     }
 
-    // Called only on an isolated copy. The store publishes the new generation atomically.
+    /// A save of main or of an open branch, as it is now, in a running session: everyone in it
+    /// gets the version, as when a person saves one, and nobody is disconnected.
+    pub fn commit_live(&mut self, r: &DesignRequest) -> Result<Vec<Outgoing>, String> {
+        let doc = self.committed(&r.branch)?;
+        self.commit_design(&r.branch, &r.name, r, doc)?;
+        let b = self.branches.iter().find(|b| b.id == r.branch).ok_or("Branch unavailable")?;
+        let version = b.versions.last().and_then(|v| wire_version(b, v)).ok_or("Cannot save this version.")?;
+        self.note(Journal::BranchVersionSave { branch: r.branch.clone(), version: version.clone() });
+        Ok(self.broadcast_version(BranchVersionEvent::Saved { branch: r.branch.clone(), author: 0, version }))
+    }
+
+    /// What a version of branch `id` (empty: main) saves now: main, or the open branch's head.
+    fn committed(&mut self, id: &str) -> Result<Replica, String> {
+        self.ensure_main_history();
+        if id.is_empty() {
+            return Ok(self.state.clone());
+        }
+        match self.branches.iter().find(|b| b.id == id) {
+            Some(b) if b.status == BranchStatus::Active => Ok(b.head.clone()),
+            Some(_) => Err("Branch closed".into()),
+            None => Err("Branch unavailable".into()),
+        }
+    }
+
+    /// Run a branch or history request from the server's owner (Aspen) and say whether the
+    /// session changed: the reply's JSON (`{}` for a change). Run on a session restored from the
+    /// file as saved, nobody in it: the store saves the result as the file's next generation.
+    ///
+    /// `republish` replaces main with `r.head` when nobody changed it since it was published, and
+    /// keeps the old main in main's history; `create` and `import` add a branch from `r.base` and
+    /// `r.head` (empty: main); `commit` saves a version; `publish` replaces a branch's head,
+    /// keeping the old one as a version; `review` lists conflicts with main; `merge` merges a
+    /// branch into main when nothing conflicts (else lists the conflicts, changing nothing);
+    /// `archive` closes a branch, keeping it to view; `branches` and `history` list.
     pub fn design(&mut self, r: DesignRequest) -> Result<(String, bool), String> {
         self.ensure_main_history();
         let id = r.branch.as_str();
@@ -140,7 +190,7 @@ impl Server {
                 return Ok((json!({"versions":versions,"status":b.status}).to_string(), false));
             }
             "commit" => {
-                let doc = if id.is_empty() { self.state.clone() } else { self.branches.iter().find(find).ok_or("Branch unavailable")?.head.clone() };
+                let doc = self.committed(id)?;
                 self.commit_design(id, &r.name, &r, doc)?;
             }
             "archive" | "review" | "merge" | "publish" => {

@@ -736,6 +736,23 @@ impl<B: Backend> Hub<B> {
     }
 
     fn admin(&mut self, conn: u64, ip: IpAddr, req: Admin) {
+        // A version saved in an open file goes through its session: everyone in it gets it and
+        // nobody is disconnected, as the store's reload of the file would.
+        if let Admin::Design { file, request } = &req
+            && request.action == "commit"
+            && let Some(room) = self.rooms.get_mut(file)
+        {
+            let reply = match room.server.commit_live(request) {
+                Ok(outs) => {
+                    self.backend.changed(file, &mut room.server);
+                    let file = file.clone();
+                    self.queue(&file, outs);
+                    AdminReply::Design("{}".into())
+                }
+                Err(reason) => AdminReply::Failed { reason },
+            };
+            return self.handled(conn, reply.into());
+        }
         let rooms = &self.rooms;
         let open = |file: &str| rooms.get(file).map(Room::info);
         let handled = self.backend.admin(ip, req, &open);

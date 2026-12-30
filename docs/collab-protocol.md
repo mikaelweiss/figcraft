@@ -147,6 +147,28 @@ fit FigCraft's architecture:
   end in its client id, so two people's versions never share one. Older clients, and clients of
   older servers, keep a branch's history on their own computer (see
   `crates/engine/src/sharing/live/branch_versions.rs`).
+- **Main's version history** syncs the same way, as the history of the branch with the empty id
+  (no shared branch can have it; it is kept closed and never listed in `ServerMsg::Branches`). Its
+  base is an empty document, so each version of main stays readable whatever main becomes. A
+  client that also announces `lazy-versions` gets main's history and every branch's by name only
+  (each version listed in `withheld`, its description when it fits) and asks for a version's
+  contents when someone opens it (`BranchVersionReq::Fetch`, answered with `Saved` to the asker
+  alone), so joining a file with a long history stays quick. Back after a drop, such a client
+  fetches the versions others saved meanwhile at once. Older clients get branch histories whole
+  and keep main's history on their own computer. Merged and archived branches stay in the session
+  (to view, and in its saved state) without counting toward `MAX_SHARED_BRANCHES`, which limits
+  open branches.
+- **The server's owner changes branches and histories** with `Admin::Design` (a
+  `DesignRequest`, see `Server::design`): create a branch (from main, or from a snapshot such as
+  a restored backup, with its own base when an older copy moves into the file), save a version of
+  main or a branch, replace a branch's head, list conflicts with main, merge a branch into main
+  with `crates/collab/src/merge.rs` (refused, listing the conflicts, when any needs a choice),
+  archive a branch, republish main (refused once main changed since it was published) and list
+  branches or a history. The store applies a request to the file as saved, flushing the session's
+  pending writes first, and saves the result as the next generation; a change reconnects everyone
+  in the open file, as `Admin::Replace` does, except a saved version, which goes through the open
+  session (everyone gets it as `Saved`, nobody reconnects). `Admin::Replace` keeps branches and
+  histories too, and saves what it overwrites as a version of main first.
 - Objects inside an entry are not separate objects: modes are part of their collection, a
   variable's values per mode part of the variable and replies part of their comment thread. Two
   people adding a mode to the same collection, editing different modes of one variable, or replying

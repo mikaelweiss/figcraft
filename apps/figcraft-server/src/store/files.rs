@@ -200,6 +200,10 @@ impl Store {
         self.modify(file, name, Some(snapshot), None).map(|_| ())
     }
 
+    /// [`replace`](Self::replace) with `snapshot`, or apply a branch or history `request` to the
+    /// file as saved (its snapshot and log): the reply's JSON, and whether the file changed (a
+    /// read-only request leaves it, and its session, as they are). Branches and histories carry
+    /// over either way: main's history gets a version of what a replacement overwrites.
     pub(super) fn modify(
         &mut self,
         file: &str,
@@ -212,9 +216,14 @@ impl Store {
             Some(n) if n.is_empty() => return Err(kept("give the file a name".into())),
             n => n,
         };
-        let entry = self.files.get(file).ok_or_else(|| kept("this file isn't on the server (it may have been removed)".into()))?;
-        if entry.log.as_ref().is_some_and(|log| !log.pending.is_empty()) || self.cut_short.iter().any(|f| f == file) {
+        if self.cut_short.iter().any(|f| f == file) {
             return Err(kept("Wait for pending changes to save and try again.".into()));
+        }
+        let entry = self.files.get_mut(file).ok_or_else(|| kept("this file isn't on the server (it may have been removed)".into()))?;
+        // Edits the open session hasn't written yet are part of what this change starts from.
+        if let Some(log) = entry.log.as_mut() {
+            let written = super::journal::flush_log(file, log).map_err(|()| kept("Wait for pending changes to save and try again.".into()))?;
+            entry.bytes += written;
         }
         let listed = entry.meta.name.clone();
         let open = entry.log.as_ref().or(entry.parked.as_ref().map(|p| &p.log)).map(|l| l.generation);

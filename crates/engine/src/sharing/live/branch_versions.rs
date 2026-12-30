@@ -21,9 +21,14 @@ const MAX_RETRIES: u8 = 3;
 /// What this client knows of one shared branch's history on the server.
 #[derive(Default)]
 pub(super) struct KnownHistory {
+    /// Versions the server sent by name only, not here yet (id, name), in its order: their
+    /// contents come when someone opens one ([`Session::fetch_version`]).
+    remote: Vec<(String, String)>,
+    /// Every version the server named in its last history, in its order (those sent by name only
+    /// included): where a version fetched later goes.
+    order: Vec<String>,
     /// The versions the server holds, as far as this client knows (what it sent included): id →
     /// name and description.
-    remote: Vec<(String, String)>,
     known: BTreeMap<String, (String, String)>,
     /// The versions the server said it holds, in its order (what was sent may have been lost on
     /// the way): id, name and description.
@@ -46,6 +51,7 @@ pub(super) struct KnownHistory {
 }
 
 impl KnownHistory {
+    /// Saves, renames and deletions of versions the server hasn't confirmed yet.
     pub(super) fn pending(&self) -> usize {
         self.known.iter().filter(|(id, (n, d))| self.confirmed(id) != Some((n, d))).count()
             + self.confirmed.iter().filter(|(id, ..)| !self.known.contains_key(id)).count()
@@ -166,15 +172,19 @@ fn requests(h: &mut KnownHistory, branch: &str, local: &[Version], base: &Replic
 }
 
 impl Session {
+    /// The session and branch (empty: main) whose history the open tab shows.
     fn history_target(&self) -> Option<(SessionId, String)> {
         let ds = self.ds().ok()?;
         let (uid, id) = ds.branch_of.clone().unwrap_or((ds.uid, String::new()));
         Some((self.live.doc(uid)?.id, id))
     }
+    /// The open tab's versions the server holds that aren't here yet (id, name), oldest first.
     pub fn remote_versions(&self) -> Vec<(String, String)> {
         let Some((session, branch)) = self.history_target() else { return Vec::new() };
         self.live.sessions.get(&session).and_then(|l| l.branch_histories.get(&branch)).map(|h| h.remote.clone()).unwrap_or_default()
     }
+    /// Ask the server for version `id` of the open tab's history whole: it joins the history
+    /// when it comes.
     pub fn fetch_version(&mut self, id: String) {
         if let Some((session, branch)) = self.history_target() {
             self.live.send(session, [ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch, id }))]);
@@ -293,6 +303,7 @@ impl Session {
                 });
                 let here = local_versions(&self.docs, main_uid, &branch).is_some_and(|l| l.iter().any(|l| l.id == v.id));
                 let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) else { return };
+                let fetched = h.remote.iter().any(|(id, _)| *id == v.id);
                 h.remote.retain(|(id, _)| id != &v.id);
                 h.refused.remove(&v.id);
                 h.retries.remove(&v.id);
@@ -302,6 +313,11 @@ impl Session {
                     h.known.insert(v.id.clone(), (v.name.clone(), v.description.clone()));
                     h.confirmed.retain(|(id, ..)| *id != v.id);
                     h.confirmed.push((v.id.clone(), v.name.clone(), v.description.clone()));
+                    // A version fetched by name goes back to its place in the server's history.
+                    if fetched {
+                        let order = &h.order;
+                        h.confirmed.sort_by_key(|(id, ..)| order.iter().position(|o| o == id).unwrap_or(usize::MAX));
+                    }
                     // Saves crossing on their way to the server end in its order everywhere.
                     let order = h.confirmed.clone();
                     edit_versions(&mut self.docs, main_uid, &branch, |list| server_order(list, &order));
@@ -363,6 +379,9 @@ impl Session {
     fn install_history(&mut self, session_id: SessionId, main_uid: u64, branch: &str, versions: &[SharedVersion], withheld: &BTreeSet<String>) {
         let Some(h) = self.live.sessions.get(&session_id).and_then(|l| l.branch_histories.get(branch)) else { return };
         let Some(base) = h.base.as_ref() else { return };
+        // Back after a drop (this client had the history before): what others saved meanwhile
+        // comes whole, as it would have while connected. A first join loads versions when opened.
+        let resync = !h.confirmed.is_empty();
         // What the server confirmed before: what was only sent may never have arrived.
         let local: Vec<Version> = local_versions(&self.docs, main_uid, branch).map(<[Version]>::to_vec).unwrap_or_default();
         let mut list = Vec::new();
@@ -408,10 +427,22 @@ impl Session {
                 .filter(|v| withheld.contains(&v.id) && !list.iter().any(|l| l.id == v.id))
                 .map(|v| (v.id.clone(), v.name.clone()))
                 .collect();
+            h.order = versions.iter().map(|v| v.id.clone()).collect();
+            let fetch: Vec<ClientMsg> = if resync {
+                h.remote
+                    .iter()
+                    .map(|(id, _)| ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch: branch.to_string(), id: id.clone() })))
+                    .collect()
+            } else {
+                Vec::new()
+            };
             h.refused.retain(|id| !confirmed.iter().any(|(i, ..)| i == id));
             h.known = confirmed.iter().map(|(id, name, description)| (id.clone(), (name.clone(), description.clone()))).collect();
             h.confirmed = confirmed;
             h.synced = true;
+            if !fetch.is_empty() {
+                self.live.send(session_id, fetch);
+            }
         }
     }
 }

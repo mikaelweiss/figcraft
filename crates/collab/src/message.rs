@@ -77,6 +77,12 @@ pub const LIBRARY_NOTICES: &str = "library-notices";
 /// clients that say so (older ones keep a branch's history on their own computer).
 pub const BRANCH_VERSIONS: &str = "branch-versions";
 
+/// The word a client puts in its [`Hello::client_version`] when it loads a version's contents
+/// only when it needs them ([`BranchVersionReq::Fetch`]): a server then sends it the histories of
+/// main and of every branch by name ([`BranchVersionEvent::History`]'s `withheld`), so joining a
+/// file with a long history stays quick. Older clients get every version whole, branches only.
+pub const LAZY_VERSIONS: &str = "lazy-versions";
+
 /// The word a client puts in its managing or hosting connection's `client_version` when it reads
 /// [`AdminReply::LinksWithExpiry`] and [`AdminReply::LinkWithExpiry`]: a server tells a link's
 /// expiry ([`LinkInfo::expires`]) only to clients that say so (older ones get the link without it).
@@ -139,7 +145,7 @@ pub const PLUGIN_INSTALLS: &str = "plugin-installs";
 /// The `client_version` this build announces: its version, then what it reads beyond the protocol.
 pub fn client_version() -> String {
     format!(
-        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} lazy-versions {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
+        "{} {SIGNALS} {HOSTING} {COMMENTS} {PACKED} {DESIGN_REVIEW} {BRANCHES} {DELTA_SNAPSHOT} {LIBRARY_NOTICES} {BRANCH_VERSIONS} {LAZY_VERSIONS} {PLUGIN_HOSTS} {PLUGIN_TEAM_LIBRARIES} {PLUGIN_RATINGS} {PLUGIN_DATA} {LINK_EXPIRY} {HIGH_FIVES} {NODE_GUID} {REPEAT} {PLUGIN_INSTALLS}",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -782,70 +788,41 @@ pub enum Admin {
     /// Keep a document as a new file: its name and its snapshot
     /// ([`Replica::snapshot`](crate::Replica::snapshot)). The reply has a new edit link and a new
     /// view link for it.
-    Publish {
-        name: String,
-        snapshot: Vec<Change>,
-    },
+    Publish { name: String, snapshot: Vec<Change> },
     /// The files kept.
     Files,
     /// A file's links (without their tokens).
-    Links {
-        file: String,
-    },
+    Links { file: String },
     /// A new link to a file.
-    CreateLink {
-        file: String,
-        access: Access,
-        label: String,
-    },
+    CreateLink { file: String, access: Access, label: String },
     /// Revoke a link: it no longer joins, and whoever joined with it is disconnected.
-    Revoke {
-        file: String,
-        link: String,
-    },
+    Revoke { file: String, link: String },
     /// Remove a file and its links (whoever is in it is disconnected).
-    Remove {
-        file: String,
-    },
+    Remove { file: String },
     /// Rename a file on the server (its listing; the document inside keeps its own name).
-    Rename {
-        file: String,
-        name: String,
-    },
+    Rename { file: String, name: String },
     /// The files kept, with what the operator moderates by ([`AdminReply::Listing`]).
     Listing,
     /// The reports people sent about files.
     Reports,
     /// Refuse connections from an address (an IPv6 address: its /64), and disconnect them.
-    Block {
-        ip: String,
-    },
+    Block { ip: String },
     /// Accept an address again.
-    Unblock {
-        ip: String,
-    },
+    Unblock { ip: String },
     /// The blocked addresses.
     Blocked,
     /// A join code for the link of `file` whose token this is (the token proves the link and lets
     /// the server give it to whoever types the code): [`AdminReply::Code`]. A link has one code:
     /// asking again replaces it. Servers older than join codes can't read this request.
-    Code {
-        file: String,
-        token: String,
-    },
+    Code { file: String, token: String },
     /// On an open hosting connection (no file named in its opening): what became of the files
     /// these `(file id, owner token)` pairs own, at most [`MAX_OWNED`] of them:
     /// [`AdminReply::Owned`]. Servers older than this request can't read it.
-    Owned {
-        files: Vec<(String, String)>,
-    },
+    Owned { files: Vec<(String, String)> },
     /// Remove client `client` from `file`'s session: they are disconnected and their address
     /// can't join the file again while its session lasts. With the server key, or on an open
     /// hosting connection with `file`'s owner token. Servers older than this request can't read it.
-    RemovePeer {
-        file: String,
-        client: u32,
-    },
+    RemovePeer { file: String, client: u32 },
     /// On an open hosting connection, or with the server key: the files shared from this server now
     /// (a link of theirs has a join code), when its operator turned on the team list:
     /// [`AdminReply::Team`]; they are joined with [`ResolveTeam`]. Servers older than this request
@@ -853,12 +830,7 @@ pub enum Admin {
     Team,
     /// [`CreateLink`](Self::CreateLink) for a link that stops opening at `expires` (seconds since
     /// 1970, UTC; it must be later than now). Servers older than this request can't read it.
-    CreateExpiringLink {
-        file: String,
-        access: Access,
-        label: String,
-        expires: u64,
-    },
+    CreateExpiringLink { file: String, access: Access, label: String, expires: u64 },
     /// On an open hosting connection, or with the server key: where the server's browser build is
     /// served ([`AdminReply::Web`]), the page an embed code points at. Servers older than this
     /// request can't read it.
@@ -868,15 +840,10 @@ pub enum Admin {
     /// working), its owner token and its team library stay; its name on the server changes when
     /// `name` is given. Whoever is in it is disconnected to reconnect with the same link, and
     /// loads the new document whole. Servers older than this request can't read it.
-    Replace {
-        file: String,
-        name: Option<String>,
-        snapshot: Vec<Change>,
-    },
-    Design {
-        file: String,
-        request: DesignRequest,
-    },
+    Replace { file: String, name: Option<String>, snapshot: Vec<Change> },
+    /// A branch or history request for `file` ([`DesignRequest`]), applied as one step to the file
+    /// as saved: [`AdminReply::Design`]. Servers older than this request can't read it.
+    Design { file: String, request: DesignRequest },
 }
 
 impl Admin {
@@ -891,14 +858,23 @@ impl Admin {
     }
 }
 
+/// What an [`Admin::Design`] asks for (see [`Server::design`](crate::Server::design)).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DesignRequest {
+    /// `republish`, `create`, `import`, `commit`, `publish`, `review`, `merge`, `archive`,
+    /// `branches` or `history`.
     pub action: String,
+    /// The branch's id; empty for main.
     pub branch: String,
+    /// A new branch's name, a version's name or a republished file's name.
     pub name: String,
+    /// The id a new version gets.
     pub version: String,
+    /// When it happens (seconds since 1970, UTC).
     pub time: u64,
+    /// A branch's starting point as a snapshot (empty: main as it is).
     pub base: Vec<Change>,
+    /// A branch's or main's new contents as a snapshot (empty: as they are).
     pub head: Vec<Change>,
 }
 
@@ -1140,6 +1116,7 @@ pub enum AdminReply {
     /// ([`ServerReads::words`]): sent only to clients that announce [`REPEAT`], so a publish upload
     /// from one carries what the server reads (an older server answers `Ready` or `ReadyGuid`).
     ReadyWith(Vec<String>),
+    /// An [`Admin::Design`] request's answer, as JSON: `{}` after a change, else what it lists.
     Design(String),
 }
 
@@ -1913,6 +1890,8 @@ pub enum BranchVersionReq {
         branch: String,
         id: String,
     },
+    /// Send version `id` whole, as a [`BranchVersionEvent::Saved`] to the asker alone (a client
+    /// that announced [`LAZY_VERSIONS`] got it by name only).
     Fetch {
         branch: String,
         id: String,

@@ -450,9 +450,60 @@ fn shared_branch_histories_sync_and_survive_a_server_restart() {
     cfg.listen = addr.to_string();
     let mut server = start_again(&cfg);
     pump(&mut [&mut a, &mut b], "back after restart", |s| s.iter().all(|x| live(x) && x.live().shared_versions));
+    // Cy joins after the restart: the history comes by name, each version's contents when Cy
+    // opens it.
     let mut c = join(&p.edit, "Cy");
-    pump(&mut [&mut a, &mut b, &mut c], "Cy gets the branch's history", |s| branch_history(s[2], &id) == want);
+    pump(&mut [&mut a, &mut b, &mut c], "Cy sees the branch", |s| s[2].docs.iter().any(|d| d.branches.iter().any(|b| b.id == id)));
+    c.execute("branch.open", &json!({"id": id})).unwrap();
+    let names = |s: &figcraft_engine::Session| s.remote_versions().into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    pump(&mut [&mut a, &mut b, &mut c], "Cy gets the branch's history by name", |s| names(s[2]) == want);
+    assert!(branch_history(&c, &id).is_empty(), "no version's contents came with the join");
+    for (version, _) in c.remote_versions() {
+        c.fetch_version(version);
+    }
+    pump(&mut [&mut a, &mut b, &mut c], "Cy loads each version", |s| branch_history(s[2], &id) == want);
     assert_eq!(branch_history(&a, &id), want);
     assert_eq!(branch_history(&b, &id), want);
+    server.stop();
+}
+
+#[test]
+fn main_versions_are_shared_survive_a_restart_and_an_owner_save_disconnects_nobody() {
+    let dir = TempDir::new("main-versions");
+    let mut cfg = config(dir.path());
+    let mut server = crate::start(&cfg).unwrap();
+    let addr = server.addr();
+    let mut a = session("Ada");
+    a.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 80, "height": 80})).unwrap();
+    let p = publish(&mut a, dir.path(), addr);
+    let file = Invite::parse(&p.edit).unwrap().file;
+    let endpoint = Endpoint::plain(addr.to_string());
+    let ask = |req: Admin| manage::request(&endpoint, &key(dir.path()), vec![req], &NetLimits::default(), Duration::from_secs(5)).unwrap().remove(0);
+    let mut b = join(&p.edit, "Bo");
+    pump(&mut [&mut a, &mut b], "both live with shared histories", |s| s.iter().all(|x| live(x) && x.live().shared_versions));
+    let main_versions = |s: &figcraft_engine::Session| s.ds().unwrap().versions.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+    // Ada saves a version of main by hand; the server's owner saves one while both are in.
+    a.execute("file.saveVersion", &json!({"name": "By hand"})).unwrap();
+    pump(&mut [&mut a, &mut b], "Bo gets Ada's version of main", |s| main_versions(s[1]) == ["By hand"]);
+    let request = message::DesignRequest {
+        action: "commit".into(),
+        branch: String::new(),
+        name: "From the owner".into(),
+        version: "owner-1".into(),
+        time: 1,
+        base: Vec::new(),
+        head: Vec::new(),
+    };
+    assert!(matches!(ask(Admin::Design { file: file.clone(), request }), AdminReply::Design(_)));
+    // It arrives whole, as a version saved in the session: a reconnect would bring it by name only.
+    let want = ["By hand", "From the owner"];
+    pump(&mut [&mut a, &mut b], "everyone gets the owner's version", |s| s.iter().all(|x| main_versions(x) == want));
+    // Both are on the server's disk: someone joining after a restart sees them.
+    server.stop();
+    cfg.listen = addr.to_string();
+    let mut server = start_again(&cfg);
+    let mut c = join(&p.edit, "Cy");
+    let names = |s: &figcraft_engine::Session| s.remote_versions().into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    pump(&mut [&mut c], "Cy gets main's history by name", |s| live(s[0]) && names(s[0]) == want);
     server.stop();
 }

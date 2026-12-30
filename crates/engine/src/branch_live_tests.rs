@@ -880,7 +880,7 @@ fn rejected_merge_batch_leaves_shared_branch_active() {
 }
 
 #[test]
-fn refused_branch_create_clears_shared_flag_and_surfaces_reason() {
+fn branch_create_past_the_open_branch_cap_is_refused_until_one_closes() {
     let mut room = Room::new(base(), 2, 41);
     room.settle();
     let main0 = room.s(0).active;
@@ -892,11 +892,17 @@ fn refused_branch_create_clears_shared_flag_and_surfaces_reason() {
     }
     ok(room.s(0), "doc.switch", json!({"index": main0}));
     let main_uid = room.s(0).docs[main0].uid;
-    // One more branch exceeds the server cap (64): server rejects it with an explicit notice.
-    let extra = ok(room.s(0), "branch.create", json!({"name": "OverCap"}))["id"].as_str().unwrap().to_string();
+    // One more open branch exceeds the server cap (64): refused at once, with the reason.
+    let over = room.s(0).execute("branch.create", &json!({"name": "OverCap"}));
+    assert!(matches!(over, Err(crate::EngineError::Disabled(..))), "{over:?}");
+    // A closed branch frees its place: archive one and another can be made.
+    let first = room.s(0).docs[main0].branches[0].id.clone();
+    ok(room.s(0), "branch.archive", json!({"id": first}));
     room.settle();
-    assert!(!room.s(0).live_branch_shared(main_uid, &extra), "refused branch must not stay marked shared");
-    assert!(room.s(0).message.as_deref().is_some_and(|m| m.contains("wasn't synced")));
+    ok(room.s(0), "doc.switch", json!({"index": main0}));
+    let made = ok(room.s(0), "branch.create", json!({"name": "AfterArchive"}))["id"].as_str().unwrap().to_string();
+    room.settle();
+    assert!(room.s(0).live_branch_shared(main_uid, &made), "the server takes it");
 }
 
 #[test]

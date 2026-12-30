@@ -7,6 +7,7 @@ use super::{
     req_string, spec, string,
 };
 
+/// A join link without its `&branch=<id>` (Aspen's links to a branch of the file), and the id.
 fn split_branch(link: &str) -> (&str, Option<&str>) {
     if let Some((link, id)) = link.rsplit_once("&branch=")
         && !id.is_empty()
@@ -16,11 +17,6 @@ fn split_branch(link: &str) -> (&str, Option<&str>) {
         return (link, Some(id));
     }
     (link, None)
-}
-
-#[test]
-fn branch_is_local_to_join() {
-    assert_eq!(split_branch("invite&branch=fc_12"), ("invite", Some("fc_12")));
 }
 
 fn join(s: &mut Session, p: &Value) -> Result<Value> {
