@@ -8,6 +8,14 @@ use crate::message::DesignRequest;
 use serde_json::json;
 
 impl Server {
+    pub fn share_snapshot(&self, id: &str) -> Result<Vec<Change>, String> {
+        let source =
+            if id.is_empty() { self.document() } else { self.branches.iter().find(|b| b.id == id).ok_or("Branch unavailable")?.head.document() };
+        let mut doc = source.clone();
+        std::sync::Arc::make_mut(&mut doc.libraries).enabled.clear();
+        Replica::new(doc).snapshot().map_err(|e| e.to_string())
+    }
+
     /// The branches a saved state keeps: every shared branch, and main's history once it has a
     /// version (until then it is only a placeholder a join or request made).
     pub(super) fn saved_branches(&self) -> impl Iterator<Item = &BranchData> {

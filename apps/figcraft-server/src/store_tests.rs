@@ -740,3 +740,32 @@ fn replacing_the_main_document_preserves_both_histories_on_disk() {
         assert_eq!(history.versions[0].name, name);
     }
 }
+
+#[test]
+fn sharing_a_branch_keeps_only_its_document() {
+    use figcraft_collab::message::{Admin, AdminReply, DesignRequest};
+    let dir = TempDir::new("share");
+    let mut store = Store::open(dir.path(), cfg(dir.path())).unwrap();
+    let (file, _, _) = publish(&mut store, "Original");
+    let mut run = |action: &str, branch: &str| {
+        let request = DesignRequest {
+            action: action.into(),
+            branch: branch.into(),
+            name: "Option".into(),
+            version: "saved".into(),
+            time: 1,
+            base: vec![],
+            head: vec![],
+        };
+        store.admin("127.0.0.1".parse().unwrap(), Admin::Design { file: file.clone(), request }, &|_| None).reply
+    };
+    for (action, branch) in [("create", "b1"), ("create", "b2"), ("commit", "b1")] {
+        assert!(matches!(run(action, branch), AdminReply::Design(_)));
+    }
+    assert!(matches!(run("share", "missing"), AdminReply::Failed { .. }));
+    let AdminReply::Published { file: copy, .. } = run("share", "b1") else { panic!() };
+    assert_ne!(copy.id, file);
+    let state = store.open(&copy.id).unwrap().state().unwrap();
+    assert!(state.branches.is_empty());
+    assert!(state.branch_versions.is_empty());
+}

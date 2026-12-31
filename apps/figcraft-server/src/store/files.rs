@@ -210,7 +210,7 @@ impl Store {
         name: Option<&str>,
         snapshot: Option<&[Change]>,
         request: Option<figcraft_collab::message::DesignRequest>,
-    ) -> Result<(String, bool), (String, bool)> {
+    ) -> Result<(AdminReply, bool), (String, bool)> {
         let kept = |why: String| (why, false);
         let name = match name.map(clean_name) {
             Some(n) if n.is_empty() => return Err(kept("give the file a name".into())),
@@ -260,9 +260,14 @@ impl Store {
             server.checkpoint(now()).map_err(kept)?;
             server.replace_document(doc).map_err(kept)?;
         } else if let Some(request) = request {
+            if request.action == "share" {
+                let copy = server.share_snapshot(&request.branch).map_err(kept)?;
+                let (file, edit, view) = self.publish_snapshot(&request.name, Cow::Owned(copy)).map_err(kept)?;
+                return Ok((AdminReply::Published { file, edit, view }, false));
+            }
             let (reply, changed) = server.design(request).map_err(kept)?;
             if !changed {
-                return Ok((reply, false));
+                return Ok((AdminReply::Design(reply), false));
             }
             result = reply;
         }
@@ -314,7 +319,7 @@ impl Store {
             return Err((format!("the file was replaced, but its description couldn't be updated: {err}"), true));
         }
         log::info!("event=replaced file={file} bytes={}", bytes.len());
-        Ok((result, true))
+        Ok((AdminReply::Design(result), true))
     }
 
     /// Drop `file`'s open session and one kept loaded: what is on disk is what opens next.

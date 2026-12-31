@@ -283,7 +283,7 @@ impl Backend for Store {
             // reconnects to what is on disk (the hub saves versions in an open file itself).
             Admin::Design { file, request } => {
                 let (reply, reset) = match self.modify(&file, None, None, Some(request)) {
-                    Ok((json, reset)) => (AdminReply::Design(json), reset),
+                    Ok(success) => success,
                     Err((reason, reset)) => (AdminReply::Failed { reason }, reset),
                 };
                 Handled { reply, revoked: Vec::new(), removed: None, blocked: None, replaced: reset.then_some(file) }

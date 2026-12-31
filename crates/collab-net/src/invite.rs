@@ -294,6 +294,12 @@ impl Invite {
         if get("team").is_some() {
             return Ok((Invite { server, file, token: String::new() }, Some(Lookup::Team)));
         }
+        if let Some(access) = get("access")
+            && matches!(access.as_str(), "view" | "edit")
+            && get("token").is_none()
+        {
+            return Ok((Invite { server, file, token: format!("aspen_identity_{access}") }, None));
+        }
         let token = get("token").filter(|t| valid_id(t, 16, 128)).ok_or("the invite link has no valid token")?;
         Ok((Invite { server, file, token }, None))
     }
