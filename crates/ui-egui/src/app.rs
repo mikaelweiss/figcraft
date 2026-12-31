@@ -321,6 +321,19 @@ impl FigApp {
         motion::end_frame(self);
     }
 
+    /// The bar along the window's top: the tabs, or the compact editor's header.
+    fn top_bar(&mut self, ui: &mut egui::Ui, compact: bool, view_only: bool) {
+        if compact {
+            // One file and no Home screen; the presenter has a bar of its own.
+            self.ui.home = false;
+            if self.ui.present.is_none() {
+                crate::compact::header(self, ui);
+            }
+        } else if !view_only {
+            tabs::tab_bar(self, ui);
+        }
+    }
+
     fn frame_body(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
         // Before anything reads the keys: the window's Escape, which the runtime routes to no
@@ -394,15 +407,7 @@ impl FigApp {
         // A presentation in a window of its own plays on whatever this window shows.
         present::show_window(self, &ctx);
         let compact = self.ui.compact.is_some();
-        if compact {
-            // One file and no Home screen; the presenter has a bar of its own.
-            self.ui.home = false;
-            if self.ui.present.is_none() {
-                crate::compact::header(self, ui);
-            }
-        } else if !view_only {
-            tabs::tab_bar(self, ui);
-        }
+        self.top_bar(ui, compact, view_only);
         // Control/window work and this pass's physical tab click may have replaced the owner.
         // A shared field ID in that replacement must never consume the old commit marker.
         let field_save = shortcuts::revalidate_field_save(self, &ctx, field_save);
