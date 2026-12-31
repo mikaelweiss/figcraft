@@ -2471,6 +2471,8 @@ mod tests {
             let (mut h, _) = Harness::new();
             h.app.session.prefs.theme = theme.into();
             h.app.session.execute("page.add", &json!({"name": "Second Page"})).unwrap();
+            // Another page is open, so the tab strip's page switcher doesn't show this name too.
+            h.app.session.execute("page.add", &json!({"name": "Third Page"})).unwrap();
             h.app.ui.left_tab = crate::LeftTab::File;
             h.app.ui.left_collapsed = false;
             h.app.ui.pages_open = true;

@@ -338,7 +338,6 @@ status = "draft — reviewed by a native speaker, awaiting a maintainer's approv
 "The paste destination changed while loading images. Paste again in the intended file." = "გამოსახულებების ჩატვირთვისას ჩასმის ადგილი შეიცვალა. ხელახლა ჩასვით სასურველ ფაილში."
 "The saved token could not be removed." = "შენახული ტოკენის წაშლა ვერ მოხერხდა."
 "Accent color (hex)" = "აქცენტის ფერი (hex)"
-"Agents can join and publish only on these servers. None: agents can't reach any server." = "აგენტებს მხოლოდ ამ სერვერებზე შეუძლიათ შეერთება და გამოქვეყნება. თუ სია ცარიელია, აგენტები ვერც ერთ სერვერს ვერ დაუკავშირდებიან."
 "Automatic" = "ავტომატური"
 "Collaboration" = "თანამშრომლობა"
 "Files" = "ფაილები"

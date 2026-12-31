@@ -431,10 +431,11 @@ fn a_click_on_the_canvas_dismisses_the_mention_names_of_a_thread_moved_aside() {
 #[test]
 fn a_thread_moved_aside_stays_whole_on_a_canvas_that_narrows() {
     let (mut u, c) = thread_moved_aside();
-    u.size.x = 1000.0;
+    // Wide enough that both sidebars stay beside the canvas.
+    u.size.x = 1060.0;
     u.frames(3, Vec::new);
     let wide = popover(&u);
-    u.app.ui.right_width = 450.0;
+    (u.app.ui.left_width, u.app.ui.right_width) = (450.0, 450.0);
     u.frames(3, Vec::new);
     let canvas = u.app.canvas.rect;
     let now = popover(&u);
