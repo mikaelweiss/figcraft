@@ -322,6 +322,21 @@ impl Server {
                 if !crate::tools::TOOL_NAMES.contains(&name) {
                     return Err((INVALID_PARAMS, format!("unknown tool `{name}`")));
                 }
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let grants = params.pointer("/_meta/app.aspengrove~1figcraft").and_then(Value::as_object);
+                    if let Some(files) = grants
+                        && let Ok(url) = std::env::var("ASPEN_FIGCRAFT_SERVER_URL")
+                        && let Ok((server, _)) = figcraft_collab_net::Endpoint::parse(&url)
+                        && (server.secure || server.loopback())
+                        && server.cert.is_none()
+                    {
+                        let keys = files.iter().filter_map(|(id, value)| Some((id.clone(), value.as_str()?.to_owned()))).collect();
+                        return figcraft_collab_net::connection_grants::with_grants(server.address(), keys, || {
+                            Ok(call_tool(&mut self.as_agent(), name, &args).to_value())
+                        });
+                    }
+                }
                 Ok(call_tool(&mut self.as_agent(), name, &args).to_value())
             }
             "resources/list" => Ok(resources::list(&mut self.as_agent())),

@@ -14,6 +14,8 @@
 //! logic (`driver.rs`, `exchange.rs`) is target-independent and tested natively.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod connection_grants;
 #[cfg(any(target_arch = "wasm32", test))]
 mod driver;
 #[cfg(any(target_arch = "wasm32", test))]

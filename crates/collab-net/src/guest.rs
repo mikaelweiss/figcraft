@@ -57,9 +57,12 @@ impl Guest {
     pub fn start(mut cfg: GuestConfig, inbox: Inbox) -> io::Result<Guest> {
         let (tx, rx) = channel();
         let me = tx.clone();
-        let thread = std::thread::Builder::new().name("live-guest".into()).spawn(move || {
+        let thread = std::thread::Builder::new().name("live-guest".into()).spawn(crate::connection_grants::inherit(move || {
             // A join code (or a file of the team list): the server says which file and token, then
             // the join goes on as with a link.
+            if cfg.lookup == Some(crate::invite::Lookup::Team) && cfg.invite.connection_grant().is_some() {
+                cfg.lookup = None;
+            }
             if let Some(lookup) = cfg.lookup.clone() {
                 inbox.push(Event::Status(Status::Connecting));
                 let asked =
@@ -75,7 +78,7 @@ impl Guest {
                 }
             }
             supervise(&cfg, &inbox, &rx, &me);
-        })?;
+        }))?;
         Ok(Guest { cmd: tx, thread: Some(thread) })
     }
 
@@ -291,7 +294,12 @@ fn session(
     // A ping every keep-alive interval, whatever else is sent: presence gets no answer, and the
     // reader counts only what the host sends.
     let mut last_ping = Instant::now();
-    let hello = hello(cfg, resume);
+    let mut hello = hello(cfg, resume);
+    if let ClientMsg::Hello(h) = &mut hello
+        && let Some(key) = cfg.invite.connection_grant()
+    {
+        h.token = key;
+    }
     let mut welcomed = false;
     let mut throttle = Throttle::new(PRESENCE_INTERVAL);
     // Sync messages waiting their turn (a long queue from while offline), encoded.

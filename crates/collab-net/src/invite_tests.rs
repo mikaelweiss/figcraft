@@ -242,3 +242,22 @@ fn an_allowed_server_allows_only_its_own_certificate() {
     // What an allowlist keeps of it reads back as it was.
     assert_eq!(Endpoint::parse(&allowed.address()), Ok((allowed, vec![])));
 }
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn identity_links_remain_references_when_reopened() {
+    for mode in ["view", "edit"] {
+        let link = format!("figcraft://join?server=wss://host/p/profile/&file=site&access={mode}");
+        let inv = Invite::parse(&link).unwrap();
+        let keys = std::collections::HashMap::from([("site".into(), TOKEN.into())]);
+        crate::connection_grants::with_grants(inv.server.address(), keys, || {
+            for saved in [inv.link(), inv.url()] {
+                assert!(!saved.contains("token="));
+                let reopened = Invite::parse_library(&saved).unwrap().0;
+                assert_eq!(reopened, inv);
+                assert_eq!(reopened.connection_grant().as_deref(), Some(TOKEN));
+            }
+        });
+        assert!(inv.connection_grant().is_none());
+    }
+}

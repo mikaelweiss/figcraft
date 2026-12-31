@@ -193,12 +193,25 @@ impl Invite {
         Self { server: Endpoint::plain(host), file: file.into(), token: token.into() }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn connection_grant(&self) -> Option<String> {
+        crate::connection_grants::credential(&self.server.address(), &self.file)
+    }
+
+    fn access_pair(&self) -> String {
+        match self.token.as_str() {
+            "aspen_identity_view" => "access=view".into(),
+            "aspen_identity_edit" => "access=edit".into(),
+            _ => format!("token={}", self.token),
+        }
+    }
+
     /// The `figcraft://join?…` link.
     pub fn link(&self) -> String {
         if self.server.is_plain() {
-            format!("figcraft://join?host={}&file={}&token={}", self.server.host, self.file, self.token)
+            format!("figcraft://join?host={}&file={}&{}", self.server.host, self.file, self.access_pair())
         } else {
-            format!("figcraft://join?server={}&{}file={}&token={}", self.server.url(), self.server.cert_pair(), self.file, self.token)
+            format!("figcraft://join?server={}&{}file={}&{}", self.server.url(), self.server.cert_pair(), self.file, self.access_pair())
         }
     }
 
@@ -214,7 +227,7 @@ impl Invite {
 
     /// The same session as a WebSocket URL.
     pub fn url(&self) -> String {
-        format!("{}?{}file={}&token={}", self.server.url(), self.server.cert_pair(), self.file, self.token)
+        format!("{}?{}file={}&{}", self.server.url(), self.server.cert_pair(), self.file, self.access_pair())
     }
 
     /// What the client connects to (no secrets in it).

@@ -358,7 +358,7 @@ impl LiveLink for NetLink {
     fn background(&mut self, job: u64, req: NetRequest) -> bool {
         let (inbox, limits) = (self.libraries.clone(), self.limits);
         let (failed, failure) = (inbox.clone(), req.failure());
-        let spawned = std::thread::Builder::new().name("server-request".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("server-request".into()).spawn(crate::connection_grants::inherit(move || {
             let reply = match req {
                 NetRequest::Plugins { server, req } => NetReply::Plugins(plugins(&server, req, &limits)),
                 NetRequest::Library { link, req } => NetReply::Library(manage::library(&link, req, &limits, CONNECT)),
@@ -371,7 +371,7 @@ impl LiveLink for NetLink {
                 NetRequest::Http { url, method, headers, body } => NetReply::Http(crate::fetch::http(&url, &method, &headers, &body)),
             };
             inbox.push(Event::Net { job, reply: Box::new(reply) });
-        });
+        }));
         if let Err(e) = spawned {
             failed.push(Event::Net { job, reply: Box::new(failure(format!("can't start a thread for the request: {e}"))) });
         }
@@ -386,7 +386,7 @@ impl LiveLink for NetLink {
             return false;
         }
         let (inbox, fetching, limits, wake) = (self.libraries.clone(), self.fetching.clone(), self.limits, self.wake.clone());
-        let spawned = std::thread::Builder::new().name("library-fetch".into()).spawn(move || {
+        let spawned = std::thread::Builder::new().name("library-fetch".into()).spawn(crate::connection_grants::inherit(move || {
             for (link, req) in jobs {
                 // A report's answer says nothing about the library (and an older server refuses it).
                 let report = matches!(
@@ -402,7 +402,7 @@ impl LiveLink for NetLink {
             // report, whose answer wakes nothing).
             fetching.store(false, Ordering::SeqCst);
             wake();
-        });
+        }));
         // A thread that can't start isn't retried at once (the next check tries again).
         if let Err(e) = spawned {
             log::warn!("team libraries: can't start a thread: {e}");

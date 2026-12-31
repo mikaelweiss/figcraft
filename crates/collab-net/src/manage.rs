@@ -190,11 +190,13 @@ pub fn library(link: &str, req: LibraryReq, limits: &NetLimits, timeout: Duratio
         _ => None,
     };
     let (mut invite, team) = Invite::parse_library(link)?;
-    if team {
+    let grant = invite.connection_grant();
+    if team && grant.is_none() {
         let (file, token) = resolve(&invite, &Lookup::Team, limits, timeout)?;
         invite = invite.with_team_token(&file, token)?;
     }
-    let open = OpenLibrary { protocol: PROTOCOL, file: invite.file, token: invite.token, client_version: message::client_version() };
+    let token = grant.unwrap_or(invite.token);
+    let open = OpenLibrary { protocol: PROTOCOL, file: invite.file, token, client_version: message::client_version() };
     let mut ws = connect(&invite.server, limits, timeout)?;
     send(&mut ws, &ClientMsg::OpenLibrary(open))?;
     match reply(&mut ws, limits, lib)? {
