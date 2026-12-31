@@ -1,5 +1,6 @@
 //! The left panel: file header, File/Assets tabs, pages and the layers tree.
 
+use crate::controls::EditorUi as _;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -90,19 +91,19 @@ pub fn node_icon(doc: &Document, id: NodeId) -> Icon {
     }
 }
 
-/// The slim icon rail at the far left: main menu, File, Assets, Variables. Returns whether one of
-/// its controls has the keyboard.
+/// The slim icon rail at the far left: main menu, File, Assets, Variables, and Preferences at the
+/// bottom. Returns whether one of its controls has the keyboard.
 pub fn rail(app: &mut FigApp, ui: &mut Ui) -> bool {
     let t = Tokens::get(ui.ctx());
     let r = ui.max_rect();
     let mut y = r.min.y + 8.0;
-    // Main menu (logo).
+    // Main menu.
     let lr = Rect::from_center_size(pos2(r.center().x, y + 16.0), vec2(36.0, 32.0));
     let lresp = ui.interact(lr, ui.scope_id().with("rail_menu"), Sense::click()).tip(tr("Main menu"));
     if lresp.hovered() || app.ui.main_menu {
         ui.painter().rect_filled(lr, CornerRadius::same(6), t.hover);
     }
-    icons::paint(ui.painter(), Rect::from_center_size(lr.center(), vec2(18.0, 18.0)), Icon::Logo, t.icon);
+    icons::paint(ui.painter(), Rect::from_center_size(lr.center(), Vec2::splat(RAIL_ICON)), Icon::Menu, t.icon);
     let mut focused = lresp.has_focus();
     if lresp.clicked() {
         app.ui.main_menu = !app.ui.main_menu;
@@ -169,6 +170,21 @@ pub fn rail(app: &mut FigApp, ui: &mut Ui) -> bool {
             }
         }
         y += 68.0;
+    }
+    // Preferences, as at the bottom of the Home sidebar, above the toolbar where it reaches across
+    // the rail (`above_toolbar`). A window too short for it leaves it out.
+    let pr = Rect::from_center_size(pos2(r.center().x, r.max.y - 26.0), vec2(40.0, 36.0));
+    if pr.min.y >= y {
+        let resp = ui.interact(pr, ui.scope_id().with("rail_preferences"), Sense::click()).tip(tr("Preferences"));
+        a11y::toggle(&resp, tr("Preferences"), app.ui.preferences);
+        focused |= resp.has_focus();
+        if app.ui.preferences || resp.hovered() {
+            ui.painter().rect_filled(pr, CornerRadius::same(6), if app.ui.preferences { t.selected_row } else { t.hover });
+        }
+        icons::paint(ui.painter(), Rect::from_center_size(pr.center(), Vec2::splat(RAIL_ICON)), Icon::Adjust, t.icon);
+        if resp.clicked() {
+            app.ui.preferences = !app.ui.preferences;
+        }
     }
     focused
 }
@@ -412,7 +428,7 @@ fn branch_header(app: &mut FigApp, ui: &mut Ui, head: Rect, rtl: bool) {
                 ui.close();
             }
         }
-        ui.separator();
+        ui.rule();
         if on_active_branch {
             if crate::right::menu_item_beside_checks(ui, tr("Review and merge"), "") {
                 chosen = Some(MenuAction::Review);
@@ -422,7 +438,7 @@ fn branch_header(app: &mut FigApp, ui: &mut Ui, head: Rect, rtl: bool) {
                 chosen = Some(MenuAction::Archive);
                 ui.close();
             }
-            ui.separator();
+            ui.rule();
         }
         if main_in_window && crate::right::menu_item_beside_checks(ui, tr("Create branch…"), "") {
             chosen = Some(MenuAction::CreateBranch(main_uid, current_branch_id.is_some()));
@@ -619,26 +635,26 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
                 ui.data_mut(|d| d.insert_temp(page_rename_start_id(), true));
             }
             crate::right::context_popup(&resp).show(|ui| {
-                if ui.button(tr("Rename page")).clicked() {
+                if crate::right::menu_item(ui, tr("Rename page"), "") {
                     if !crate::menus::dev_mode_refuses(app, "page.rename") {
                         app.ui.rename_page = Some((id, name.clone()));
                         ui.data_mut(|d| d.insert_temp(page_rename_start_id(), true));
                     }
                     ui.close();
                 }
-                if ui.button(tr("Duplicate page")).clicked() {
+                if crate::right::menu_item(ui, tr("Duplicate page"), "") {
                     if !crate::menus::dev_mode_refuses(app, "page.duplicate") {
                         app.run("page.duplicate", json!({"id": id}));
                     }
                     ui.close();
                 }
                 // Copy link to page (#2379); a divider can't be linked.
-                if !divider && ui.button(tr("Copy link to page")).clicked() {
+                if !divider && crate::right::menu_item(ui, tr("Copy link to page"), "") {
                     crate::menus::copy_link(app, id);
                     ui.close();
                 }
                 // The page the file opens on, for everyone (#1817); a divider can't be one.
-                if !divider && ui.button(tr("Set as opening page")).clicked() {
+                if !divider && crate::right::menu_item(ui, tr("Set as opening page"), "") {
                     if !crate::menus::dev_mode_refuses(app, "page.setOpening") {
                         app.run("page.setOpening", json!({"id": id}));
                     }
@@ -653,7 +669,7 @@ fn pages(app: &mut FigApp, ui: &mut Ui) {
                     }
                     ui.close();
                 }
-                if ui.button(tr("Delete page")).clicked() {
+                if crate::right::menu_item(ui, tr("Delete page"), "") {
                     if !crate::menus::dev_mode_refuses(app, "page.delete") {
                         delete_page(app, id);
                     }
@@ -1582,7 +1598,7 @@ fn layers(app: &mut FigApp, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 ui.add_space(16.0);
                 let hint = if filter.is_empty() { tr("Add a frame (F) or a shape (R) to get started") } else { tr("No matching layers") };
-                ui.add(egui::Label::new(egui::RichText::new(hint).font(regular(11.0)).color(t.text_secondary)).wrap());
+                ui.add(crate::controls::Caption::new(egui::RichText::new(hint).font(regular(11.0)).color(t.text_secondary)).wrap());
             });
         }
         drag_autoscroll(ui, dragging.is_some());

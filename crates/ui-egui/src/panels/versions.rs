@@ -5,6 +5,7 @@
 //! (read-only, with a banner to restore it or go back); clicking Current version goes back. Above
 //! the history, the file's branches: create one, open one, review and merge, archive.
 
+use crate::controls::EditorUi as _;
 use egui::{CornerRadius, Id, Rect, Sense, Stroke, Ui, pos2, vec2};
 use figcraft_engine::branches::BranchState;
 use serde_json::json;
@@ -243,7 +244,7 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
             start_row(ui, |ui| {
                 ui.add_space(16.0);
                 ui.add(
-                    egui::Label::new(
+                    crate::controls::Caption::new(
                         egui::RichText::new(tr("No saved versions yet. Save a version to mark a point in your work you can come back to."))
                             .font(regular(11.0))
                             .color(t.text_secondary),
@@ -578,8 +579,8 @@ pub fn preview_banner(app: &mut FigApp, ctx: &egui::Context, canvas: Rect) {
         let mut action = None;
         icons::paint(ui.painter(), Rect::from_center_size(ui.cursor().min + vec2(7.0, 12.0), vec2(14.0, 14.0)), Icon::Clock, t.icon_secondary);
         ui.add_space(20.0);
-        ui.label(egui::RichText::new(trf("Viewing “{name}”", &[("name", &name)])).font(semibold(11.0)).color(t.text));
-        ui.label(egui::RichText::new(crate::comments::ago_long(time)).font(regular(11.0)).color(t.text_secondary));
+        ui.caption(egui::RichText::new(trf("Viewing “{name}”", &[("name", &name)])).font(semibold(11.0)).color(t.text));
+        ui.caption(egui::RichText::new(crate::comments::ago_long(time)).font(regular(11.0)).color(t.text_secondary));
         ui.add_space(4.0);
         if widgets::button(ui, tr("Back to current"), false, true).clicked() {
             action = Some(false);
@@ -640,7 +641,7 @@ fn confirm_row(ui: &mut Ui, row: &Row) -> Option<Action> {
         let align = if rtl { egui::Align::Max } else { egui::Align::Min };
         ui.with_layout(egui::Layout::top_down(align), |ui| {
             ui.add(
-                egui::Label::new(
+                crate::controls::Caption::new(
                     egui::RichText::new(trf("Delete “{name}”? This can't be undone.", &[("name", &row.name)])).font(regular(11.0)).color(t.text),
                 )
                 .wrap(),

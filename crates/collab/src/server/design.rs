@@ -1,7 +1,7 @@
 use super::{
-    BTreeMap, BTreeSet, BranchData, BranchStatus, BranchVersionEvent, Change, Document, Error, Journal, MAX_SHARED_BRANCHES, MAX_SHARED_VERSION_NAME,
-    MAX_SHARED_VERSIONS, Outgoing, Replica, Server, ServerMsg, SharedBranch, VersionData, branch_from_wire, clean_branch_name, clean_version_text,
-    diff_restoring, new_session_id, valid_branch_id, wire_version,
+    BTreeMap, BTreeSet, BranchData, BranchStatus, BranchVersionEvent, Change, DeletedStrokes, Document, Error, Journal, MAX_SHARED_BRANCHES,
+    MAX_SHARED_VERSION_NAME, MAX_SHARED_VERSIONS, Outgoing, Replica, Server, ServerMsg, SharedBranch, VersionData, branch_from_wire,
+    clean_branch_name, clean_version_text, diff_restoring, new_session_id, valid_branch_id, wire_version,
 };
 use crate::merge::{Side, plan};
 use crate::message::DesignRequest;
@@ -42,6 +42,8 @@ impl Server {
             head_deleted_guids: BTreeMap::new(),
             base_deleted_guids: BTreeMap::new(),
             head_deleted_repeats: BTreeMap::new(),
+            base_deleted_strokes: DeletedStrokes::default(),
+            head_deleted_strokes: DeletedStrokes::default(),
             removed: BTreeSet::new(),
             versions: Vec::new(),
         });
