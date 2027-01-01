@@ -13,6 +13,7 @@ use figcraft_collab::{Client, VIEW_ONLY};
 use figcraft_collab_net::{Endpoint, Invite, NetLimits, manage};
 use figcraft_doc::NodeId;
 use figcraft_engine::live::Status;
+use figcraft_mcp::{Backend as _, Headless};
 use serde_json::{Value, json};
 use tungstenite::{Bytes, Message};
 
@@ -455,11 +456,11 @@ fn shared_branch_histories_sync_and_survive_a_server_restart() {
     let mut c = join(&p.edit, "Cy");
     pump(&mut [&mut a, &mut b, &mut c], "Cy sees the branch", |s| s[2].docs.iter().any(|d| d.branches.iter().any(|b| b.id == id)));
     c.execute("branch.open", &json!({"id": id})).unwrap();
-    let names = |s: &figcraft_engine::Session| s.remote_versions().into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let names = |s: &figcraft_engine::Session| s.remote_versions().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     pump(&mut [&mut a, &mut b, &mut c], "Cy gets the branch's history by name", |s| names(s[2]) == want);
     assert!(branch_history(&c, &id).is_empty(), "no version's contents came with the join");
-    for (version, _) in c.remote_versions() {
-        c.fetch_version(version);
+    for version in c.remote_versions().to_vec() {
+        c.fetch_version(&version.id);
     }
     pump(&mut [&mut a, &mut b, &mut c], "Cy loads each version", |s| branch_history(s[2], &id) == want);
     assert_eq!(branch_history(&a, &id), want);
@@ -503,7 +504,84 @@ fn main_versions_are_shared_survive_a_restart_and_an_owner_save_disconnects_nobo
     cfg.listen = addr.to_string();
     let mut server = start_again(&cfg);
     let mut c = join(&p.edit, "Cy");
-    let names = |s: &figcraft_engine::Session| s.remote_versions().into_iter().map(|(_, name)| name).collect::<Vec<_>>();
+    let names = |s: &figcraft_engine::Session| s.remote_versions().iter().map(|v| v.name.clone()).collect::<Vec<_>>();
     pump(&mut [&mut c], "Cy gets main's history by name", |s| live(s[0]) && names(s[0]) == want);
+    server.stop();
+}
+
+/// A new session saves versions on main and on a branch; the file is opened again in another, as
+/// after quitting: every version is listed in the order saved, and each can be viewed, restored,
+/// compared, renamed and deleted though only the server has what it holds.
+#[test]
+fn saved_versions_open_after_reopening_the_file() {
+    let dir = TempDir::new("reopened-versions");
+    let mut server = crate::start(&config(dir.path())).unwrap();
+    let mut a = session("Ada");
+    let rect = id_of(&a.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 80, "height": 80})).unwrap());
+    let p = publish(&mut a, dir.path(), server.addr());
+    pump(&mut [&mut a], "shared histories", |s| s[0].live().shared_versions && s[0].live().shared_branches);
+    let mut watching = join(&p.edit, "Watching");
+    pump(&mut [&mut a, &mut watching], "someone else in", |s| live(s[1]) && s[1].live().shared_versions);
+    let save = |s: &mut figcraft_engine::Session, name: &str| {
+        s.execute("node.set", &json!({"id": rect.0, "props": {"name": name}})).unwrap();
+        s.execute("file.saveVersion", &json!({"name": name, "description": format!("About {name}")})).unwrap();
+    };
+    for name in ["One", "Two", "Three"] {
+        save(&mut a, name);
+    }
+    let branch = a.execute("branch.create", &json!({"name": "Explore"})).unwrap()["id"].as_str().unwrap().to_string();
+    save(&mut a, "On the branch");
+    save(&mut a, "Later on the branch");
+    pump(&mut [&mut a, &mut watching], "the server has them all", |s| {
+        live(s[1]) && s[1].version_history().len() == 3 && branch_history(s[1], &branch) == ["Branch created", "On the branch", "Later on the branch"]
+    });
+    drop(a);
+    drop(watching);
+
+    // An agent: each command finds what it asks for in one call.
+    let mut agent = Headless::with_session(join(&p.edit, "Agent"));
+    let mut run = |cmd: &str, params: Value| agent.call("engine.execute", json!({"command": cmd, "params": params}));
+    let started = std::time::Instant::now();
+    while run("collab.peers", json!({})).unwrap()["status"] != "live" {
+        assert!(started.elapsed() < Duration::from_secs(20), "timed out joining");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let listed = |v: &Value| v.as_array().unwrap().iter().map(|v| v["name"].as_str().unwrap().to_string()).collect::<Vec<_>>();
+    let layer = json!({"id": rect.0});
+    let all = run("version.list", json!({})).unwrap();
+    assert_eq!(listed(&all), ["One", "Two", "Three"]);
+    assert!(all.as_array().unwrap().iter().all(|v| v["loaded"] == false), "only the server has them: {all}");
+    assert_eq!(all[1]["description"], "About Two");
+    run("version.preview", json!({"id": all[0]["id"]})).unwrap();
+    assert_eq!(run("node.get", layer.clone()).unwrap()["name"], "One");
+    run("version.exitPreview", json!({})).unwrap();
+    run("version.restore", json!({"id": all[1]["id"]})).unwrap();
+    assert_eq!(run("node.get", layer.clone()).unwrap()["name"], "Two");
+    let all = run("version.list", json!({})).unwrap();
+    assert_eq!(listed(&all), ["One", "Two", "Three", "Autosave"], "loading some keeps the order; what was there is kept first");
+    assert_eq!(run("version.compare", json!({"from": all[2]["id"]})).unwrap()["modified"], 1, "Three against the restored Two");
+    // And on the branch, renaming one and deleting another.
+    run("branch.open", json!({"id": branch})).unwrap();
+    let all = run("version.list", json!({})).unwrap();
+    assert_eq!(listed(&all), ["Branch created", "On the branch", "Later on the branch"]);
+    run("version.restore", json!({"id": all[1]["id"]})).unwrap();
+    assert_eq!(run("node.get", layer).unwrap()["name"], "On the branch");
+    run("version.rename", json!({"id": all[2]["id"], "name": "Renamed"})).unwrap();
+    run("version.delete", json!({"id": all[0]["id"]})).unwrap();
+    assert_eq!(listed(&run("version.list", json!({})).unwrap()), ["On the branch", "Renamed"]);
+
+    // The window's session, where nothing waits: the command asks the server, and finds it the
+    // next time. It has the agent's changes.
+    let mut b = join(&p.edit, "Bo");
+    let names = |s: &figcraft_engine::Session| s.version_history().into_iter().map(|v| v.name).collect::<Vec<_>>();
+    pump(&mut [&mut b], "main's history", |s| live(s[0]) && names(s[0]) == ["One", "Two", "Three", "Autosave"]);
+    let three = b.version_history()[2].id.clone();
+    let e = b.execute("version.restore", &json!({"id": three})).unwrap_err().to_string();
+    assert!(e.contains("is loading from the file's server"), "{e}");
+    pump(&mut [&mut b], "Three", |s| s[0].version_history()[2].loaded);
+    b.execute("version.restore", &json!({"id": three})).unwrap();
+    assert_eq!(b.doc().unwrap().node(rect).unwrap().name, "Three");
+    b.execute("branch.open", &json!({"id": branch})).unwrap();
+    pump(&mut [&mut b], "the branch's history", |s| names(s[0]) == ["On the branch", "Renamed"]);
     server.stop();
 }

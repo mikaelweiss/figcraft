@@ -2767,7 +2767,8 @@ another file are left out. Headless returns immediately; the control method behi
 Named snapshots of the document, kept in the `.figcraft` file (they persist once the file is saved;
 a new, renamed or deleted version marks the file as changed). Driven with `run_command`:
 `file.saveVersion {name?, description?}` (returns `{id, index, name, description, time}`; untitled
-versions are named "Version N"), `version.list {layer?}` (oldest first; `time` is Unix seconds),
+versions are named "Version N"), `version.list {layer?}` (oldest first; `time` is Unix seconds;
+`loaded: false` marks a version whose contents are only on the file's server so far),
 `version.restore {id | index}` (replaces the design with the version as one undo step; the file
 name and the comments stay, comments on layers the version lacks staying where they were, and the
 design it replaces is first kept as an autosave unless a version of it was just saved or restored),
@@ -2803,8 +2804,11 @@ and a file keeps the newest 20 autosaves (user versions are never dropped for th
 branch keeps the current main design in history, reusing its checkpoint when available, and adds
 `Merged “<branch>”`. If both designs cannot fit, the merge is refused and any active version preview
 stays open. `file.versionHistory` returns the same list and opens the panel in the app.
-The main file's version history and private branch histories stay local. On servers that
-synchronize branch histories, everyone in the session can see a shared branch's versions.
+Private branch histories stay local. On a server that keeps histories, everyone in the session can
+see the versions of the main file and of shared branches. Opening such a file brings the versions'
+names, and a command that reads a version (preview, restore, rename, duplicate, compare) loads its
+contents first. Headless waits for them; in the app, whose commands don't wait, the command asks
+for them and is refused with "is loading from the file's server": run it again in a moment.
 
 ### Branches
 

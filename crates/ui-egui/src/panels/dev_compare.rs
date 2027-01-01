@@ -9,6 +9,7 @@ use std::sync::Arc;
 use egui::{Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use figcraft_doc::{DevStatus, Document, NodeId};
 use figcraft_engine::devcompare::{self, ChangeKind, Comparison, LayerChange};
+use figcraft_engine::live::ListedVersion;
 use serde_json::json;
 
 use crate::FigApp;
@@ -42,6 +43,8 @@ pub struct CompareView {
     /// The saved version compared with (its id); `None`: the snapshot from when it was marked
     /// ready for dev or completed.
     pub version: Option<String>,
+    /// `version` is the newest one that may touch the layer, not one someone picked.
+    newest: bool,
     /// The change row under the pointer (its layer is highlighted).
     hovered: Option<NodeId>,
     cache: Option<Cached>,
@@ -51,14 +54,24 @@ pub struct CompareView {
 
 impl CompareView {
     pub fn new(id: NodeId, version: Option<String>) -> Self {
-        Self { id, mode: Mode::default(), split: 0.5, version, hovered: None, cache: None, history: Default::default() }
+        Self { id, mode: Mode::default(), split: 0.5, version, newest: false, hovered: None, cache: None, history: Default::default() }
     }
 
     /// Open the Inspector's saved-version comparison at the newest entry in its menu.
-    pub(super) fn latest(id: NodeId, versions: &[figcraft_format::Version]) -> Self {
+    pub(super) fn latest(id: NodeId, session: &figcraft_engine::Session) -> Self {
         let mut view = Self::new(id, None);
-        view.version = view.history(versions).last().cloned();
+        view.newest = true;
+        if let Ok(ds) = session.ds() {
+            view.version = view.listed(&ds.versions, &session.version_history()).first().map(|(id, ..)| id.clone());
+        }
         view
+    }
+
+    /// The versions to pick from, newest first: those that touch the layer, and those still on
+    /// the file's server (what they hold isn't known until they come).
+    fn listed(&mut self, versions: &[figcraft_format::Version], history: &[ListedVersion]) -> Vec<VersionRow> {
+        let kept = self.history(versions);
+        history.iter().rev().filter(|v| !v.loaded || kept.contains(&v.id)).map(|v| (v.id.clone(), v.name.clone(), v.time)).collect()
     }
 
     fn history(&mut self, versions: &[figcraft_format::Version]) -> &[String] {
@@ -83,6 +96,8 @@ impl CompareView {
 struct Cached {
     doc: Arc<Document>,
     version: Option<String>,
+    /// The version is here (it can still be on the file's server).
+    here: bool,
     /// The version's document (read once per version picked).
     version_doc: Option<Arc<Document>>,
     cmp: Comparison,
@@ -163,24 +178,30 @@ pub fn keys(app: &mut FigApp, ctx: &egui::Context) {
 /// The compare view window, while open.
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     let Some(mut view) = app.ui.dev.compare.take() else { return };
+    let history = app.session.version_history();
     let Ok(ds) = app.session.ds() else { return };
     let doc = ds.doc.clone();
     let Some(node) = doc.node(view.id) else { return };
     let status = node.dev_status;
     let ready = !status.is_none();
     // Worked out again only when a version is saved or deleted (each is read and compared).
-    let kept = view.history(&ds.versions);
-    // The versions that touch the layer, newest first; a version deleted meanwhile falls back to
-    // the handoff snapshot (or the newest of them, for a layer without a handoff status).
-    let versions: Vec<VersionRow> =
-        ds.versions.iter().rev().filter(|v| kept.contains(&v.id)).map(|v| (v.id.clone(), v.name.clone(), v.time)).collect();
-    if view.version.as_ref().is_some_and(|v| !ds.versions.iter().any(|x| x.id == *v)) || (!ready && view.version.is_none()) {
-        view.version = if ready { None } else { versions.first().map(|(id, ..)| id.clone()) };
+    let versions = view.listed(&ds.versions, &history);
+    let newest = versions.first().map(|(id, ..)| id.clone());
+    // A version deleted meanwhile falls back to the handoff snapshot (or the newest that touches
+    // the layer, for a layer without a handoff status).
+    if view.version.as_ref().is_some_and(|v| !history.iter().any(|x| x.id == *v)) || (!ready && view.version.is_none()) {
+        view.version = if ready { None } else { newest };
+        view.newest = true;
+    } else if view.newest && view.version.as_ref().is_some_and(|v| !versions.iter().any(|(id, ..)| id == v)) {
+        // The newest came from the server and doesn't touch the layer: on to the one before it.
+        view.version = newest;
     }
     if view.version.is_none() && !ready {
         return;
     }
-    if view.cache.as_ref().is_none_or(|c| !Arc::ptr_eq(&c.doc, &doc) || c.version != view.version) {
+    let here = view.version.as_ref().is_none_or(|v| history.iter().any(|x| x.loaded && x.id == *v));
+    let away = view.version.clone().filter(|v| !here && app.session.version_unavailable(v).is_none());
+    if view.cache.as_ref().is_none_or(|c| !Arc::ptr_eq(&c.doc, &doc) || c.version != view.version || c.here != here) {
         let kept = view.cache.take().filter(|c| c.version == view.version).and_then(|c| c.version_doc);
         let version_doc = match &view.version {
             Some(v) => kept.or_else(|| ds.versions.iter().find(|x| x.id == *v).and_then(|x| x.document().ok())),
@@ -193,9 +214,9 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
         };
         let before = before.and_then(|b| Shot::of_changes(ctx, &b, view.id, &cmp.changes, true));
         let after = Shot::of_changes(ctx, &doc, view.id, &cmp.changes, false);
-        view.cache = Some(Cached { doc: doc.clone(), version: view.version.clone(), version_doc, cmp, before, after });
+        view.cache = Some(Cached { doc: doc.clone(), version: view.version.clone(), here, version_doc, cmp, before, after });
     }
-    let version_name = view.version.as_ref().and_then(|v| ds.versions.iter().find(|x| x.id == *v)).map(|x| x.name.clone());
+    let version_name = view.version.as_ref().and_then(|v| history.iter().find(|x| x.id == *v)).map(|x| x.name.clone());
     let t = Tokens::get(ctx);
     let screen = ctx.content_rect();
     let size = vec2(1120.0_f32.min(screen.width() - 64.0).max(560.0), 700.0_f32.min(screen.height() - 96.0).max(320.0));
@@ -220,7 +241,11 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
             ui.horizontal_top(|ui| {
                 let images_w = size.x - LIST_W - 1.0;
                 let (r, _) = ui.allocate_exact_size(vec2(images_w, body_h), Sense::hover());
-                compared(ui, r, cache, version_name.as_deref(), view.mode, &mut view.split, view.hovered);
+                if away.is_some() {
+                    message(ui, &t, r, tr("Loading…"));
+                } else {
+                    compared(ui, r, cache, version_name.as_deref(), view.mode, &mut view.split, view.hovered);
+                }
                 let (line, _) = ui.allocate_exact_size(vec2(1.0, body_h), Sense::hover());
                 ui.painter().rect_filled(line, CornerRadius::ZERO, t.border);
                 ui.allocate_ui_with_layout(vec2(LIST_W, body_h), top_down, |ui| {
@@ -244,8 +269,16 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
             }
         }
         Some(Action::Close) => open = false,
-        Some(Action::Against(v)) => view.version = v,
+        Some(Action::Against(v)) => {
+            // Picking one the server couldn't send asks again.
+            v.iter().for_each(|id| app.session.fetch_version(id));
+            view.version = v;
+            view.newest = false;
+        }
         None => {}
+    }
+    if let Some(id) = &away {
+        app.session.fetch_version(id);
     }
     if open {
         app.ui.dev.compare = Some(view);

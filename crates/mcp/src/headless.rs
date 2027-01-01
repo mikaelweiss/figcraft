@@ -19,6 +19,12 @@ impl Default for Headless {
     }
 }
 
+/// How long a command waits for the saved versions it reads to come from the file's server.
+const VERSION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// How long a version command waits for the list of them, which follows the file when joining.
+const HISTORY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Largest side of a headless page render (pixels), so screenshots stay a sensible size.
 const MAX_SIDE: f64 = 4096.0;
 
@@ -62,12 +68,40 @@ impl Headless {
     fn execute_as(&mut self, agent: Option<&str>, cmd: &str, params: &Value) -> Result<Value, String> {
         // What happened in a live session since the last call (latest presence only).
         // No frames to spread a burst over: take all of it before the command.
-        while self.session.live_poll() && self.session.live_backlog() {}
+        self.receive();
+        self.load_versions(cmd, params);
         let r = self.session.execute_as(agent, cmd, params).map_err(|e| e.to_string());
         self.session.live_sync();
         // No UI: dialogs and panels requested by commands are dropped.
         self.session.ui_requests.clear();
         r
+    }
+
+    /// Take in everything the network brought.
+    fn receive(&mut self) {
+        while self.session.live_poll() && self.session.live_backlog() {}
+    }
+
+    /// Take in what the network brings until `waiting` no longer holds, for at most `limit`.
+    fn wait_while(&mut self, limit: std::time::Duration, waiting: impl Fn(&Session) -> bool) {
+        let until = std::time::Instant::now() + limit;
+        while waiting(&self.session) && std::time::Instant::now() < until {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            self.receive();
+        }
+    }
+
+    /// Load the saved versions `cmd` reads that are on the file's server only, so the command finds
+    /// them here. One that doesn't come is left to the command, which says why.
+    fn load_versions(&mut self, cmd: &str, params: &Value) {
+        if cmd.starts_with("version.") {
+            self.wait_while(HISTORY_WAIT, Session::version_history_coming);
+        }
+        let ids = figcraft_engine::cmd::file::versions_to_load(&self.session, cmd, params);
+        for id in &ids {
+            self.session.fetch_version(id);
+        }
+        self.wait_while(VERSION_WAIT, |s| ids.iter().any(|id| s.version_coming(id)));
     }
 
     fn pointer(&mut self, p: &Value) -> Result<Value, String> {

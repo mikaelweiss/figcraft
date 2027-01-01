@@ -21,13 +21,20 @@ use crate::widgets::{self, flip_rect, flip_x, rtl, start_align};
 #[derive(Default)]
 pub struct VersionUi {
     pub open: bool,
-    pending: Option<String>,
+    /// What was asked of versions still on their way from the file's server.
+    pending: Option<Pending>,
     /// The save form (new version) or the edit form of a version.
     pub form: Option<Form>,
     /// The version waiting for delete confirmation.
     pub confirm_delete: Option<String>,
     /// Runs of autosaves shown unfolded (keyed by their newest version's id).
     pub open_groups: std::collections::BTreeSet<String>,
+}
+
+/// An action to run once the versions it reads are here.
+struct Pending {
+    action: Action,
+    needs: Vec<String>,
 }
 
 /// Title and description being written; `id` is the version being edited (`None` = a new one).
@@ -86,6 +93,8 @@ struct Row {
     description: String,
     time: u64,
     auto: bool,
+    /// Its contents are here; otherwise they come from the file's server when it is used.
+    loaded: bool,
 }
 
 enum Action {
@@ -146,15 +155,12 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
 
     let rows: Vec<Row> = app
         .session
-        .ds()
-        .map(|ds| {
-            ds.versions
-                .iter()
-                .rev()
-                .map(|v| Row { id: v.id.clone(), name: v.name.clone(), description: v.description.clone(), time: v.time, auto: v.auto })
-                .collect()
-        })
-        .unwrap_or_default();
+        .version_history()
+        .into_iter()
+        .rev()
+        .map(|v| Row { id: v.id, name: v.name, description: v.description, time: v.time, auto: v.auto, loaded: v.loaded })
+        .collect();
+    let arrived = take_arrived(app, &rows);
     let previewing = app.session.ds().ok().and_then(|ds| ds.preview.as_ref().map(|p| p.id.clone()));
     // The branches of the file shown, or of the file a branch tab belongs to.
     let branches: Vec<BranchRow> = app
@@ -174,7 +180,7 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
             ui.add_space(8.0);
         }
         ui.spacing_mut().item_spacing.y = 0.0;
-        if app.session.ds().is_ok_and(|d| d.branch_of.is_some()) && widgets::button(ui, tr("Main"), true, false).clicked() {
+        if app.session.ds().is_ok_and(|d| d.branch_of.is_some()) && widgets::button(ui, tr("Main"), false, true).clicked() {
             let index = figcraft_engine::branches::file_tab(&app.session);
             app.run("doc.switch", json!({"index":index}));
         }
@@ -196,15 +202,6 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
         ui.add_space(4.0);
         if current_row(ui, !rows.is_empty(), previewing.is_none()) {
             action = Some(Action::ExitPreview);
-        }
-        if app.ui.versions.pending.as_ref().is_some_and(|id| rows.iter().any(|v| &v.id == id)) {
-            action = app.ui.versions.pending.take().map(Action::Preview);
-        }
-        for (id, name) in app.session.remote_versions().into_iter().rev() {
-            if widgets::button(ui, &name, true, false).clicked() {
-                app.ui.versions.pending = Some(id.clone());
-                app.session.fetch_version(id);
-            }
         }
         let last = rows.len().saturating_sub(1);
         let mut i = 0;
@@ -232,14 +229,15 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
                 inline_row(ui, i == last, |ui| form(ui, f, tr("Save"), TEXT_X))
             } else {
                 let previous = rows.get(i + 1).map(|r| r.id.as_str());
-                version_row(ui, row, previous, i == last, previewing.as_deref() == Some(row.id.as_str()))
+                let loading = app.ui.versions.pending.as_ref().is_some_and(|p| p.needs.contains(&row.id));
+                version_row(ui, row, previous, i == last, previewing.as_deref() == Some(row.id.as_str()), loading)
             };
             if a.is_some() {
                 action = a;
             }
             i += 1;
         }
-        if rows.is_empty() {
+        if rows.is_empty() && !app.session.version_history_coming() {
             ui.add_space(8.0);
             start_row(ui, |ui| {
                 ui.add_space(16.0);
@@ -255,13 +253,48 @@ pub fn panel(app: &mut FigApp, ui: &mut Ui) {
         }
         ui.add_space(16.0);
     });
-    if let Some(a) = action {
+    if let Some(a) = action.or(arrived) {
         act(app, a, &rows);
     }
 }
 
+/// The action that waited for versions which are all here now. It is dropped when one of them was
+/// deleted or couldn't be sent.
+fn take_arrived(app: &mut FigApp, rows: &[Row]) -> Option<Action> {
+    let p = app.ui.versions.pending.take()?;
+    let missing: Vec<&String> = p.needs.iter().filter(|id| !rows.iter().any(|r| r.loaded && r.id == **id)).collect();
+    if missing.is_empty() {
+        return Some(p.action);
+    }
+    if missing.iter().all(|id| app.session.version_coming(id)) {
+        app.ui.versions.pending = Some(p);
+    }
+    None
+}
+
+/// The versions `a` reads.
+fn reads(app: &FigApp, a: &Action) -> Vec<String> {
+    match a {
+        Action::Preview(id) | Action::Restore(id) | Action::Duplicate(id) => vec![id.clone()],
+        Action::Compare(from, to) => std::iter::once(from).chain(to).cloned().collect(),
+        Action::Submit => app.ui.versions.form.iter().filter_map(|f| f.id.clone()).collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn act(app: &mut FigApp, a: Action, rows: &[Row]) {
+    let needs: Vec<String> = reads(app, &a).into_iter().filter(|id| rows.iter().any(|r| !r.loaded && r.id == *id)).collect();
+    for id in &needs {
+        app.session.fetch_version(id);
+    }
     let st = &mut app.ui.versions;
+    if !needs.is_empty() {
+        st.pending = Some(Pending { action: a, needs });
+        return;
+    }
+    if !matches!(a, Action::ToggleGroup(_)) {
+        st.pending = None;
+    }
     let name_of = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default();
     match a {
         Action::Close => {
@@ -439,8 +472,9 @@ fn current_row(ui: &mut Ui, more: bool, active: bool) -> bool {
 
 /// Draw one version row with timeline, name, time, up to three description lines and a
 /// more/context menu; returns the chosen preview, restore, compare, edit, duplicate or delete
-/// action. `previous`: the version saved before this one, if any.
-fn version_row(ui: &mut Ui, row: &Row, previous: Option<&str>, last: bool, previewing: bool) -> Option<Action> {
+/// action. `previous`: the version saved before this one, if any. `loading`: its contents are on
+/// their way.
+fn version_row(ui: &mut Ui, row: &Row, previous: Option<&str>, last: bool, previewing: bool, loading: bool) -> Option<Action> {
     let t = Tokens::get(ui.ctx());
     let w = ui.available_width();
     let text_w = (w - TEXT_X - 36.0).max(40.0);
@@ -466,7 +500,8 @@ fn version_row(ui: &mut Ui, row: &Row, previous: Option<&str>, last: bool, previ
     let start = if rtl { clip.max.x } else { clip.min.x };
     let p = ui.painter().with_clip_rect(clip);
     crate::bidi::paint_name_from(&p, pos2(start, name_y), rtl, &row.name, semibold(11.0), t.text, text_w);
-    p.text(pos2(start, name_y + 16.0), start_align(rtl), crate::comments::ago_long(row.time), regular(11.0), t.text_secondary);
+    let when = if loading { tr("Loading…").to_string() } else { crate::comments::ago_long(row.time) };
+    p.text(pos2(start, name_y + 16.0), start_align(rtl), when, regular(11.0), t.text_secondary);
     if let Some(g) = desc {
         let x = if rtl { start - g.size().x } else { start };
         p.galley(pos2(x, name_y + 26.0), g, t.text);
@@ -681,9 +716,9 @@ mod icon_size_tests {
     #[test]
     fn version_and_branch_menus_paint_16pt() {
         let over = Some(pos2(20.0, 20.0));
-        let row = Row { id: "v".into(), name: "Draft".into(), description: String::new(), time: 0, auto: false };
+        let row = Row { id: "v".into(), name: "Draft".into(), description: String::new(), time: 0, auto: false, loaded: true };
         let version = painted_rects(over, |ui| {
-            version_row(ui, &row, None, true, false);
+            version_row(ui, &row, None, true, false, false);
         });
         assert!(paints_icon_at_button_size(&version, Icon::Dots), "version row menu is not 16 pt");
         let branch = BranchRow { id: "b".into(), name: "Try".into(), time: 0, state: BranchState::Active };

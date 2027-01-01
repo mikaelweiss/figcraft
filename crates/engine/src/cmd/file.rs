@@ -57,8 +57,9 @@ pub use save::{CompletedNativeSave, PreparedNativeSave};
 pub use save::{FileSnapshot, can_be_cover, file_bytes, file_bytes_at, is_chosen_cover, thumbnail};
 use save::{cancel_saves, color_profile, mark_saved, save, save_as};
 pub use version::MAX_AUTOSAVES;
-pub(crate) use version::{add_version, keep_in_history, merge_evictions, read_version, unique_id};
-use version::{autosave, compare_versions, delete_version, restore_version, save_version, version_index, version_json, version_list};
+pub use version::versions_to_load;
+pub(crate) use version::{add_version, here, keep_in_history, merge_evictions, read_version, unique_id};
+use version::{autosave, compare_versions, delete_version, layer_versions, restore_version, save_version, version_index, version_json, version_list};
 
 /// A new file of `kind` in a tab of its own.
 fn new_file(s: &mut Session, p: &Value, kind: FileKind) -> Result<Value> {
@@ -277,26 +278,16 @@ pub fn specs() -> Vec<CommandSpec> {
             save_version
         ),
         spec!("file.versionHistory", "Show version history", "{}  opens the panel; returns the versions like `version.list`", false, |s, _| {
-            let ds = s.ds()?;
-            let list = version_list(ds, 0..ds.versions.len());
+            let list = version_list(s, None)?;
             s.request_ui("panel.versionHistory", json!({}));
             Ok(list)
         }),
         spec!(
             "version.list",
             "List versions",
-            "{layer?}  the version history, optionally filtered to a layer, oldest first: [{id, index, name, description, time (Unix seconds), auto?, previewing?}]",
+            "{layer?}  the version history, optionally filtered to a layer, oldest first: [{id, index, name, description, time (Unix seconds), auto?, previewing?, loaded?}]; `loaded: false`: on the file's server, its contents load when a command uses it",
             false,
-            |s, p| {
-                let ds = s.ds()?;
-                if get(p, "layer").is_some() {
-                    let layer = crate::params::req_id("version.list", p, "layer")?;
-                    ds.doc.get(layer)?;
-                    Ok(version_list(ds, crate::devcompare::focused_versions(&ds.versions, layer)))
-                } else {
-                    Ok(version_list(ds, 0..ds.versions.len()))
-                }
-            }
+            |s, p| if get(p, "layer").is_some() { layer_versions(s, p) } else { version_list(s, None) }
         ),
         spec!(
             "version.restore",
@@ -311,8 +302,8 @@ pub fn specs() -> Vec<CommandSpec> {
             if name.trim().is_empty() {
                 return Err(bad(CMD, "`name` can't be empty"));
             }
+            let i = version_index(CMD, s, p)?;
             let ds = s.ds_mut()?;
-            let i = version_index(CMD, ds, p)?;
             let description = string(p, "description");
             let v = ds.versions_mut().get_mut(i).ok_or_else(|| bad(CMD, "no such version"))?;
             v.name = figcraft_format::clip(name.trim(), figcraft_format::MAX_VERSION_NAME);
@@ -321,7 +312,8 @@ pub fn specs() -> Vec<CommandSpec> {
             if let Some(d) = description {
                 v.description = figcraft_format::clip(d.trim(), figcraft_format::MAX_VERSION_DESCRIPTION);
             }
-            Ok(version_json(i, v))
+            let id = v.id.clone();
+            Ok(version_json(s, &id))
         }),
         spec!(
             "version.delete",
@@ -336,11 +328,11 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id | index}  show the version on the canvas in place of the document (read-only; `version.restore` keeps it, `version.exitPreview` goes back)",
             false,
             |s, p| {
-                let ds = s.ds_mut()?;
-                let i = version_index("version.preview", ds, p)?;
-                let v = ds.versions.get(i).ok_or_else(|| bad("version.preview", "no such version"))?;
-                let (id, name, time, out) = (v.id.clone(), v.name.clone(), v.time, version_json(i, v));
+                let i = version_index("version.preview", s, p)?;
+                let v = s.ds()?.versions.get(i).ok_or_else(|| bad("version.preview", "no such version"))?;
+                let (id, name, time, out) = (v.id.clone(), v.name.clone(), v.time, version_json(s, &v.id));
                 let doc = read_version(v)?;
+                let ds = s.ds_mut()?;
                 ds.start_preview(&id, &name, time, doc);
                 Ok(out)
             }
@@ -368,8 +360,9 @@ pub fn specs() -> Vec<CommandSpec> {
             "{id | index}  open the version as a new document without its comments; returns its tab `index`",
             false,
             |s, p| {
+                let i = version_index("version.duplicate", s, p)?;
                 let ds = s.ds()?;
-                let v = ds.versions.get(version_index("version.duplicate", ds, p)?).ok_or_else(|| bad("version.duplicate", "no such version"))?;
+                let v = ds.versions.get(i).ok_or_else(|| bad("version.duplicate", "no such version"))?;
                 let mut doc = (*read_version(v)?).clone();
                 // The copy carries the design, not the source file's review threads.
                 doc.comments.clear();

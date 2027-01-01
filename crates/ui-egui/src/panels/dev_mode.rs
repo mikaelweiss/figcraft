@@ -939,7 +939,7 @@ pub fn status(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
         let changed = doc.node(*id).is_some_and(|n| n.has_dev_change());
         let ds = app.session.ds().ok();
         let focused = ds.and_then(figcraft_engine::DocState::focused) == Some(*id);
-        let has_versions = ds.is_some_and(|d| !d.versions.is_empty());
+        let has_versions = !app.session.version_history().is_empty();
         let previewing = ds.is_some_and(|d| d.preview.is_some());
         row(ui, 32.0, |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
@@ -963,8 +963,8 @@ pub fn status(app: &mut FigApp, ui: &mut Ui, doc: &Document, sel: &[NodeId]) {
             if (changed || has_versions) && widgets::button(ui, tr("Compare changes"), changed, true).on_hover_text(tip).clicked() {
                 if changed {
                     app.run("dev.compare", json!({"id": id, "show": true}));
-                } else if let Ok(ds) = app.session.ds() {
-                    app.ui.dev.compare = Some(crate::dev_compare::CompareView::latest(*id, &ds.versions));
+                } else {
+                    app.ui.dev.compare = Some(crate::dev_compare::CompareView::latest(*id, &app.session));
                 }
             }
         });

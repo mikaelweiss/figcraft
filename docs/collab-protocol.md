@@ -152,8 +152,8 @@ fit FigCraft's architecture:
   base is an empty document, so each version of main stays readable whatever main becomes. A
   client that also announces `lazy-versions` gets main's history and every branch's by name only
   (each version listed in `withheld`, its description when it fits) and asks for a version's
-  contents when someone opens it (`BranchVersionReq::Fetch`, answered with `Saved` to the asker
-  alone), so joining a file with a long history stays quick. Back after a drop, such a client
+  contents when someone opens, restores or compares it (`BranchVersionReq::Fetch`, answered with
+  `Saved` to the asker alone, which keeps the version's place in the history), so joining a file with a long history stays quick. Back after a drop, such a client
   fetches the versions others saved meanwhile at once. Older clients get branch histories whole
   and keep main's history on their own computer. Merged and archived branches stay in the session
   (to view, and in its saved state) without counting toward `MAX_SHARED_BRANCHES`, which limits

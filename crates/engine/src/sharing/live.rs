@@ -53,6 +53,7 @@ use figcraft_doc::{Document, NodeId};
 use serde::Serialize;
 use serde_json::{Value, json};
 
+pub use branch_versions::ListedVersion;
 pub use figcraft_collab::message::{Peer, Presence};
 
 use crate::cmd::CommandSpec;

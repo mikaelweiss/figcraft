@@ -109,20 +109,20 @@ fn compare(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::String(v)) => Some(v.clone()),
         Some(_) => return Err(bad(cmd, "version: a version id (version.list)")),
     };
-    let ds = s.ds()?;
-    let doc = &ds.doc;
+    let doc = s.doc()?.clone();
     let n = doc.node(id).ok_or_else(|| bad(cmd, "no such layer"))?;
-    if !has_status(doc, id) {
+    if !has_status(&doc, id) {
         return Err(bad(cmd, "compare a top-level frame or a section"));
     }
     let (cmp, against) = match &version {
         Some(v) => {
-            let ver = ds.versions.iter().find(|x| x.id == *v).ok_or_else(|| bad(cmd, format!("no version `{v}`")))?;
+            let i = crate::cmd::file::here(cmd, s, v)?;
+            let ver = s.ds()?.versions.get(i).ok_or_else(|| bad(cmd, format!("no version `{v}`")))?;
             let before = crate::cmd::file::read_version(ver)?;
-            (crate::devcompare::compare_with(&before, doc, id), json!({"id": ver.id, "name": ver.name, "time": ver.time}))
+            (crate::devcompare::compare_with(&before, &doc, id), json!({"id": ver.id, "name": ver.name, "time": ver.time}))
         }
         None if n.dev_status.is_none() => return Err(bad(cmd, "compare a frame or section with a handoff status, or pass `version`")),
-        None => (crate::devcompare::compare(doc, id), Value::Null),
+        None => (crate::devcompare::compare(&doc, id), Value::Null),
     };
     let mut v = serde_json::to_value(cmp).unwrap_or(Value::Null);
     v["version"] = against;

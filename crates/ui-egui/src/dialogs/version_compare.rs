@@ -49,6 +49,8 @@ impl CompareView {
 struct Cached {
     from: Option<String>,
     to: Option<String>,
+    /// Which of the two are here (a saved version can still be on the file's server).
+    here: [bool; 2],
     /// The two documents compared; `None` when a version can't be read.
     docs: Option<[Arc<Document>; 2]>,
     cmp: Option<Comparison>,
@@ -107,17 +109,28 @@ fn shot(ctx: &egui::Context, doc: &Document, subject: NodeId, cmp: &Comparison, 
 /// The compare window, while open.
 pub fn show(app: &mut FigApp, ctx: &egui::Context) {
     let Some(mut view) = app.ui.version_compare.take() else { return };
-    let Ok(ds) = app.session.ds() else { return };
+    let history = app.session.version_history();
     // Newest first. A version deleted meanwhile closes the window.
-    let versions: Vec<VersionRow> = ds.versions.iter().rev().map(|v| (v.id.clone(), v.name.clone(), v.time)).collect();
+    let versions: Vec<VersionRow> = history.iter().rev().map(|v| (v.id.clone(), v.name.clone(), v.time)).collect();
     let known = |side: &Option<String>| side.as_ref().is_none_or(|id| versions.iter().any(|(v, ..)| v == id));
     if !known(&view.from) || !known(&view.to) {
         return;
     }
+    // A side still on the file's server is asked for once, and shows when it comes.
+    let away = |side: &Option<String>| side.as_ref().is_some_and(|id| history.iter().any(|v| !v.loaded && v.id == *id));
+    for id in [&view.from, &view.to].into_iter().filter(|side| away(side)).flatten() {
+        if app.session.version_unavailable(id).is_none() {
+            app.session.fetch_version(id);
+        }
+    }
+    let here = [!away(&view.from), !away(&view.to)];
+    let loading = [&view.from, &view.to].into_iter().flatten().any(|id| app.session.version_coming(id));
+    let Ok(ds) = app.session.ds() else { return };
     let current = ds.document_itself().clone();
     let stale = |c: &Cached| {
         c.from != view.from
             || c.to != view.to
+            || c.here != here
             || ((view.from.is_none() || view.to.is_none()) && !c.docs.as_ref().is_some_and(|d| d.iter().any(|x| Arc::ptr_eq(x, &current))))
     };
     if view.cache.as_ref().is_none_or(stale) {
@@ -130,7 +143,7 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
         if view.cache.as_ref().is_some_and(|c| c.from != view.from || c.to != view.to) {
             view.selected = None;
         }
-        view.cache = Some(Cached { from: view.from.clone(), to: view.to.clone(), docs, cmp, shots: None });
+        view.cache = Some(Cached { from: view.from.clone(), to: view.to.clone(), here, docs, cmp, shots: None });
     }
     let Some(cache) = view.cache.as_mut() else { return };
     // What to show: the chosen layer's frame (or page), else the first changed layer's, else the
@@ -171,6 +184,7 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
             ui.horizontal_top(|ui| {
                 let (r, _) = ui.allocate_exact_size(vec2(size.x - LIST_W - 1.0, body_h), Sense::hover());
                 match cache.shots.as_ref() {
+                    _ if cache.cmp.is_none() && loading => dev_compare::message(ui, &t, r, tr("Loading…")),
                     _ if cache.cmp.is_none() => dev_compare::message(ui, &t, r, tr("This version can't be read.")),
                     // A layer or page only one version has shows beside (or under) an empty side.
                     Some((_, a, b)) if a.is_some() || b.is_some() => {
@@ -196,8 +210,15 @@ pub fn show(app: &mut FigApp, ctx: &egui::Context) {
         });
     match action {
         Some(Action::Show(id)) => view.selected = Some(id),
-        Some(Action::From(v)) => view.from = v,
-        Some(Action::To(v)) => view.to = v,
+        // Picking one the server couldn't send asks again.
+        Some(Action::From(v)) => {
+            v.iter().for_each(|id| app.session.fetch_version(id));
+            view.from = v;
+        }
+        Some(Action::To(v)) => {
+            v.iter().for_each(|id| app.session.fetch_version(id));
+            view.to = v;
+        }
         Some(Action::Close) => open = false,
         None => {}
     }

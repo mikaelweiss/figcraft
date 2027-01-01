@@ -207,7 +207,7 @@ struct Room {
 }
 
 impl Room {
-    /// Hand the edits and refusals the server sent out to whom they are for.
+    /// Hand the edits, refusals, branches and versions the server sent out to whom they are for.
     fn route(&mut self, out: Vec<figcraft_engine::figcraft_collab::Outgoing>) {
         use figcraft_engine::figcraft_collab::Outgoing;
         use figcraft_engine::figcraft_collab::message::ServerMsg;
@@ -217,7 +217,10 @@ impl Room {
                 Outgoing::All(m) => (m, None, None),
                 Outgoing::Others(id, m) => (m, None, Some(id)),
             };
-            if !matches!(msg, ServerMsg::Changes(_) | ServerMsg::Reject { .. }) {
+            if !matches!(
+                msg,
+                ServerMsg::Changes(_) | ServerMsg::Reject { .. } | ServerMsg::Branches(_) | ServerMsg::Branch(_) | ServerMsg::BranchVersion(_)
+            ) {
                 continue;
             }
             for (id, inbox) in &mut self.inboxes {
@@ -571,4 +574,75 @@ fn share_dividers_match_the_panel_separators() {
         let separator = h.ctx.global_style().visuals.widgets.noninteractive.bg_stroke.color;
         assert_eq!(rules, [separator, separator], "{theme}");
     }
+}
+
+/// Versions of main and of a branch saved in one session open from the panel in the next one,
+/// which got them by name only: a click shows one, Restore brings it back, Main goes back to the
+/// file.
+#[test]
+fn saved_versions_open_from_the_panel_after_reopening_the_file() {
+    use figcraft_engine::figcraft_collab::{Limits, Server};
+    let mut doc = Session::new();
+    let rect = id(&doc.execute("shape.rectangle", &json!({"x": 0, "y": 0, "width": 80, "height": 80})).unwrap());
+    let server = Server::new(doc.doc().unwrap().clone(), "", Limits::default());
+    let room = Arc::new(Mutex::new(Room { server, inboxes: Vec::new() }));
+    let mut before = Session::new();
+    enter(&room, &mut before, "Hana");
+    before.live_poll();
+    assert!(before.live().shared_versions && before.live().shared_branches);
+    let save = |s: &mut Session, name: &str| {
+        s.execute("node.set", &json!({"id": rect.0, "props": {"name": name}})).unwrap();
+        s.execute("file.saveVersion", &json!({"name": name})).unwrap();
+        // As a window does every frame.
+        for _ in 0..4 {
+            s.live_sync();
+            s.live_poll();
+        }
+    };
+    save(&mut before, "First");
+    save(&mut before, "Second");
+    before.execute("branch.create", &json!({"name": "Explore"})).unwrap();
+    save(&mut before, "On the branch");
+    save(&mut before, "Later there");
+    drop(before);
+
+    let mut h = Harness {
+        ctx: crate::framework::headless_context(),
+        app: FigApp::new(Session::new(), Box::new(NoServices)),
+        time: 0.0,
+        events: Arc::default(),
+    };
+    enter(&room, &mut h.app.session, "Ada");
+    h.frames(4);
+    crate::versions::open(&mut h.app);
+    let shapes = h.frames(4);
+    assert!(h.app.session.remote_versions().iter().map(|v| v.name.as_str()).eq(["First", "Second"]), "by name only");
+    assert!(text_center(&shapes, "Second").y < text_center(&shapes, "First").y, "newest first");
+    assert!(!texts(&shapes).iter().any(|(t, ..)| t.starts_with("No saved versions")));
+    let layer = |h: &Harness| h.app.session.doc().unwrap().node(rect).unwrap().name.clone();
+    assert_eq!(layer(&h), "Second");
+
+    h.click(text_center(&shapes, "First"));
+    let shapes = h.frames(4);
+    assert_eq!(layer(&h), "First", "shown on the canvas");
+    assert!(has_text(&shapes, "Viewing “First”"));
+    h.click(text_center(&shapes, "Restore this version"));
+    let shapes = h.frames(4);
+    assert!(!has_text(&shapes, "Viewing “First”"));
+    assert_eq!(layer(&h), "First", "restored");
+
+    h.click(text_center(&shapes, "Explore"));
+    let shapes = h.frames(4);
+    assert_eq!(layer(&h), "Later there", "the branch opened");
+    h.click(text_center(&shapes, "On the branch"));
+    let shapes = h.frames(4);
+    assert_eq!(layer(&h), "On the branch");
+    h.click(text_center(&shapes, "Restore this version"));
+    let shapes = h.frames(4);
+    assert!(!has_text(&shapes, "Restore this version"));
+    assert_eq!(layer(&h), "On the branch");
+    h.click(text_center(&shapes, "Main"));
+    h.frames(4);
+    assert!(h.app.session.ds().unwrap().branch_of.is_none(), "back on the file");
+    assert_eq!(layer(&h), "First");
 }

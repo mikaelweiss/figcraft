@@ -11,19 +11,37 @@ use figcraft_collab::message::{BranchVersionEvent, BranchVersionReq, ClientMsg, 
 use figcraft_collab::{Access, Change, Mode, Replica, diff_restoring};
 use figcraft_format::Version;
 
-use super::types::SessionId;
+use super::types::{SessionId, Status};
 use super::{DocState, Session};
 
 /// How often a version refused for being made from an older base goes out again before it stays
 /// on this computer (each refusal follows the update from main it missed, so one is the norm).
 const MAX_RETRIES: u8 = 3;
 
+/// A version as the history lists it ([`Session::version_history`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ListedVersion {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    /// Unix seconds.
+    pub time: u64,
+    pub auto: bool,
+    /// Its contents are here. Without them it is on the server, and comes when asked for
+    /// ([`Session::fetch_version`]).
+    pub loaded: bool,
+}
+
 /// What this client knows of one shared branch's history on the server.
 #[derive(Default)]
 pub(super) struct KnownHistory {
-    /// Versions the server sent by name only, not here yet (id, name), in its order: their
-    /// contents come when someone opens one ([`Session::fetch_version`]).
-    remote: Vec<(String, String)>,
+    /// Versions the server sent by name only, not here yet, in its order: their contents come
+    /// when someone opens one ([`Session::fetch_version`]).
+    remote: Vec<ListedVersion>,
+    /// Of those, the ones asked for and on their way.
+    fetching: BTreeSet<String>,
+    /// Of those, the ones the server couldn't send, and why.
+    unavailable: BTreeMap<String, String>,
     /// Every version the server named in its last history, in its order (those sent by name only
     /// included): where a version fetched later goes.
     order: Vec<String>,
@@ -178,17 +196,89 @@ impl Session {
         let (uid, id) = ds.branch_of.clone().unwrap_or((ds.uid, String::new()));
         Some((self.live.doc(uid)?.id, id))
     }
-    /// The open tab's versions the server holds that aren't here yet (id, name), oldest first.
-    pub fn remote_versions(&self) -> Vec<(String, String)> {
-        let Some((session, branch)) = self.history_target() else { return Vec::new() };
-        self.live.sessions.get(&session).and_then(|l| l.branch_histories.get(&branch)).map(|h| h.remote.clone()).unwrap_or_default()
+    /// What the server holds of the open tab's history.
+    fn known_history(&self) -> Option<&KnownHistory> {
+        let (session, branch) = self.history_target()?;
+        self.live.sessions.get(&session)?.branch_histories.get(&branch)
     }
-    /// Ask the server for version `id` of the open tab's history whole: it joins the history
-    /// when it comes.
-    pub fn fetch_version(&mut self, id: String) {
-        if let Some((session, branch)) = self.history_target() {
-            self.live.send(session, [ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch, id }))]);
+    /// The open tab's whole history, oldest first: the versions here, and those still on the
+    /// server only, each in its place.
+    pub fn version_history(&self) -> Vec<ListedVersion> {
+        let Ok(ds) = self.ds() else { return Vec::new() };
+        let mut out: Vec<ListedVersion> = ds
+            .versions
+            .iter()
+            .map(|v| ListedVersion {
+                id: v.id.clone(),
+                name: v.name.clone(),
+                description: v.description.clone(),
+                time: v.time,
+                auto: v.auto,
+                loaded: true,
+            })
+            .collect();
+        let Some(h) = self.known_history().filter(|h| !h.remote.is_empty()) else { return out };
+        out.extend(h.remote.iter().cloned());
+        // Those saved since the server sent its history come after it, in the order they came.
+        out.sort_by_key(|v| h.order.iter().position(|id| *id == v.id).unwrap_or(usize::MAX));
+        out
+    }
+    /// The open tab's versions that are on the server only, oldest first.
+    pub fn remote_versions(&self) -> &[ListedVersion] {
+        self.known_history().map_or(&[], |h| &h.remote)
+    }
+    /// The same for branch `branch` (empty: main) of the file in tab `main`, whichever tab is open.
+    pub(crate) fn remote_versions_of(&self, main: u64, branch: &str) -> &[ListedVersion] {
+        self.live.doc(main).and_then(|l| l.branch_histories.get(branch)).map_or(&[], |h| &h.remote)
+    }
+    /// The server's history of the open tab is still on its way here.
+    pub fn version_history_coming(&self) -> bool {
+        let Some((session, _)) = self.history_target() else { return false };
+        self.live.sessions.get(&session).is_some_and(|l| l.shared_versions) && self.known_history().is_some_and(|h| !h.synced)
+    }
+    /// Ask the server for version `id` of the open tab's history whole (once, while it is on its
+    /// way): it joins the history when it comes. While the connection is down it is asked for
+    /// again once back.
+    pub fn fetch_version(&mut self, id: &str) {
+        let Some((session, branch)) = self.history_target() else { return };
+        let Some(live) = self.live.sessions.get_mut(&session) else { return };
+        let connected = live.status == Status::Live;
+        let Some(h) = live.branch_histories.get_mut(&branch) else { return };
+        if !h.remote.iter().any(|v| v.id == id) || !h.fetching.insert(id.to_string()) {
+            return;
         }
+        h.unavailable.remove(id);
+        if connected {
+            self.live.send(session, [ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch, id: id.to_string() }))]);
+        }
+    }
+    /// Version `id` of the open tab's history was asked for and is on its way.
+    pub fn version_coming(&self, id: &str) -> bool {
+        self.known_history().is_some_and(|h| h.fetching.contains(id))
+    }
+    /// Why the server couldn't send version `id` of the open tab's history when last asked.
+    pub fn version_unavailable(&self, id: &str) -> Option<&str> {
+        self.known_history()?.unavailable.get(id).map(String::as_str)
+    }
+    /// Delete version `id` of the history of branch `branch` (empty: main) of the file in tab
+    /// `main`, which is on the server only: for everyone, without loading it first.
+    pub(crate) fn delete_remote_version(&mut self, main: u64, branch: &str, id: &str) -> Result<(), &'static str> {
+        if let Some(why) = self.live_read_only(main) {
+            return Err(why);
+        }
+        let live = self.live.doc_mut(main).ok_or("the live session ended")?;
+        if live.status != Status::Live {
+            return Err("FigCraft is reconnecting to the file's server: try again in a moment");
+        }
+        let session = live.id;
+        if let Some(h) = live.branch_histories.get_mut(branch) {
+            h.remote.retain(|v| v.id != id);
+            h.fetching.remove(id);
+            h.unavailable.remove(id);
+        }
+        let req = BranchVersionReq::Delete { branch: branch.to_string(), id: id.to_string() };
+        self.live.send(session, [ClientMsg::BranchVersion(Box::new(req))]);
+        Ok(())
     }
 
     /// The session tracks this branch's history across reconnects and after merge or archive.
@@ -303,8 +393,8 @@ impl Session {
                 });
                 let here = local_versions(&self.docs, main_uid, &branch).is_some_and(|l| l.iter().any(|l| l.id == v.id));
                 let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) else { return };
-                let fetched = h.remote.iter().any(|(id, _)| *id == v.id);
-                h.remote.retain(|(id, _)| id != &v.id);
+                h.remote.retain(|r| r.id != v.id);
+                h.fetching.remove(&v.id);
                 h.refused.remove(&v.id);
                 h.retries.remove(&v.id);
                 // A version this client couldn't take in isn't known here: it isn't deleted for
@@ -314,10 +404,8 @@ impl Session {
                     h.confirmed.retain(|(id, ..)| *id != v.id);
                     h.confirmed.push((v.id.clone(), v.name.clone(), v.description.clone()));
                     // A version fetched by name goes back to its place in the server's history.
-                    if fetched {
-                        let order = &h.order;
-                        h.confirmed.sort_by_key(|(id, ..)| order.iter().position(|o| o == id).unwrap_or(usize::MAX));
-                    }
+                    let order = &h.order;
+                    h.confirmed.sort_by_key(|(id, ..)| order.iter().position(|o| o == id).unwrap_or(usize::MAX));
                     // Saves crossing on their way to the server end in its order everywhere.
                     let order = h.confirmed.clone();
                     edit_versions(&mut self.docs, main_uid, &branch, |list| server_order(list, &order));
@@ -333,8 +421,8 @@ impl Session {
                     }
                 });
                 if let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) {
-                    if let Some((_, title)) = h.remote.iter_mut().find(|(i, _)| i == &id) {
-                        title.clone_from(&name);
+                    if let Some(r) = h.remote.iter_mut().find(|r| r.id == id) {
+                        (r.name, r.description, r.auto) = (name.clone(), description.clone(), false);
                     }
                     if let Some(known) = h.known.get_mut(&id) {
                         *known = (name.clone(), description.clone());
@@ -347,13 +435,21 @@ impl Session {
             BranchVersionEvent::Deleted { branch, id, .. } => {
                 edit_versions(&mut self.docs, main_uid, &branch, |list| list.retain(|l| l.id != id));
                 if let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) {
-                    h.remote.retain(|(i, _)| i != &id);
+                    h.remote.retain(|r| r.id != id);
+                    h.fetching.remove(&id);
                     h.known.remove(&id);
                     h.confirmed.retain(|(i, ..)| *i != id);
                 }
             }
             BranchVersionEvent::Rejected { branch, id, reason, retry } => {
                 let Some(h) = self.live.sessions.get_mut(&session_id).and_then(|l| l.branch_histories.get_mut(&branch)) else { return };
+                // One asked for and not sent: it is still on the server, and can be asked for again.
+                if h.fetching.remove(&id) {
+                    let name = h.remote.iter().find(|r| r.id == id).map(|r| r.name.clone()).unwrap_or_default();
+                    self.message = Some(format!("“{name}” couldn't be loaded: {reason}"));
+                    h.unavailable.insert(id, reason);
+                    return;
+                }
                 h.known.remove(&id);
                 // Made from a base the server had moved on from: the update from main that moved it
                 // came first, so the next sync diffs it from the new base.
@@ -425,17 +521,27 @@ impl Session {
             h.remote = versions
                 .iter()
                 .filter(|v| withheld.contains(&v.id) && !list.iter().any(|l| l.id == v.id))
-                .map(|v| (v.id.clone(), v.name.clone()))
+                .map(|v| ListedVersion {
+                    id: v.id.clone(),
+                    name: v.name.clone(),
+                    description: v.description.clone(),
+                    time: v.time,
+                    auto: v.auto,
+                    loaded: false,
+                })
                 .collect();
+            // What was asked for when the connection dropped is asked for again.
+            h.fetching.retain(|id| h.remote.iter().any(|r| r.id == *id));
+            if resync {
+                h.fetching = h.remote.iter().map(|r| r.id.clone()).collect();
+            }
+            h.unavailable.clear();
             h.order = versions.iter().map(|v| v.id.clone()).collect();
-            let fetch: Vec<ClientMsg> = if resync {
-                h.remote
-                    .iter()
-                    .map(|(id, _)| ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch: branch.to_string(), id: id.clone() })))
-                    .collect()
-            } else {
-                Vec::new()
-            };
+            let fetch: Vec<ClientMsg> = h
+                .fetching
+                .iter()
+                .map(|id| ClientMsg::BranchVersion(Box::new(BranchVersionReq::Fetch { branch: branch.to_string(), id: id.clone() })))
+                .collect();
             h.refused.retain(|id| !confirmed.iter().any(|(i, ..)| i == id));
             h.known = confirmed.iter().map(|(id, name, description)| (id.clone(), (name.clone(), description.clone()))).collect();
             h.confirmed = confirmed;

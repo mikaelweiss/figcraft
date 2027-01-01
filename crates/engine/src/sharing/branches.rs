@@ -357,7 +357,7 @@ fn create(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let index = open_tab(s, uid, &id)?;
     if let Some(tab) = s.docs.get_mut(index) {
-        crate::cmd::file::add_version(tab, CREATED, "", false);
+        crate::cmd::file::add_version(tab, CREATED, "", false, 0);
     }
     Ok(json!({"id": id, "name": name, "index": index}))
 }
@@ -446,14 +446,15 @@ fn resolutions(cmd: &str, p: &Value) -> Result<BTreeMap<String, Side>> {
 fn combine(s: &mut Session, p: &Value, from: Side) -> Result<Value> {
     let cmd = if from == Side::Branch { "branch.merge" } else { "branch.updateFromMain" };
     let (mi, bi) = locate(s, cmd, string(p, "id").as_deref())?;
+    let main_uid = s.docs.get(mi).ok_or(EngineError::NoDocument)?.uid;
+    let on_server = s.remote_versions_of(main_uid, "").to_vec();
     let m = s.docs.get_mut(mi).ok_or(EngineError::NoDocument)?;
-    let main_uid = m.uid;
     let (id, state) = m.branches.get(bi).map(|b| (b.id.clone(), b.state)).ok_or(EngineError::NoDocument)?;
     if state != BranchState::Active {
         return Err(disabled(cmd, "the branch was merged or archived"));
     }
     let evict = if from == Side::Branch {
-        crate::cmd::file::merge_evictions(m)?
+        crate::cmd::file::merge_evictions(m, &on_server)?
     } else {
         m.end_preview();
         Vec::new()
@@ -534,18 +535,22 @@ fn combine(s: &mut Session, p: &Value, from: Side) -> Result<Value> {
     let doc = Arc::new(doc);
     let mut out = json!({"changes": plan.changes(from).len(), "conflicts": plan.conflicts.len()});
     if from == Side::Branch {
+        for v in on_server.iter().filter(|v| evict.contains(&v.id)) {
+            s.delete_remote_version(main_uid, "", &v.id).map_err(|why| disabled(cmd, why))?;
+        }
+        let on_server = s.remote_versions_of(main_uid, "").len();
         let m = s.docs.get_mut(mi).ok_or(EngineError::NoDocument)?;
         m.end_preview();
-        for i in evict.into_iter().rev() {
-            m.versions_mut().remove(i);
+        if m.versions.iter().any(|v| evict.contains(&v.id)) {
+            m.versions_mut().retain(|v| !evict.contains(&v.id));
         }
         let (selection, page) = (m.selection.clone(), m.page);
         // The main file's history keeps it as it was before the merge, then the merge itself; the
         // branch keeps its own history.
-        crate::cmd::file::keep_in_history(m);
+        crate::cmd::file::keep_in_history(m, on_server);
         show(m, doc);
         let name = m.branches.get(bi).map(|b| b.name.clone()).unwrap_or_default();
-        crate::cmd::file::add_version(m, &format!("Merged “{name}”"), "", false);
+        crate::cmd::file::add_version(m, &format!("Merged “{name}”"), "", false, on_server);
         if let Some(b) = m.branches_mut().get_mut(bi) {
             b.state = BranchState::Merged;
         }
@@ -606,13 +611,14 @@ const UPDATED: &str = "Updated from main";
 /// open (it goes into the branch with [`sync`]), else the branch's.
 fn note(s: &mut Session, mi: usize, bi: usize, name: &str) {
     let Some((uid, id)) = s.docs.get(mi).and_then(|m| Some((m.uid, m.branches.get(bi)?.id.clone()))) else { return };
+    let on_server = s.remote_versions_of(uid, &id).len();
     if let Some(tab) = tab_of(s, uid, &id).and_then(|t| s.docs.get_mut(t)) {
-        crate::cmd::file::add_version(tab, name, "", false);
+        crate::cmd::file::add_version(tab, name, "", false, on_server);
         return;
     }
     let Some(b) = s.docs.get_mut(mi).and_then(|m| m.branches_mut().get_mut(bi)) else { return };
     let mut tab = DocState::new((*b.head).clone(), None).with_versions(std::mem::take(&mut b.versions));
-    crate::cmd::file::add_version(&mut tab, name, "", false);
+    crate::cmd::file::add_version(&mut tab, name, "", false, on_server);
     b.versions = tab.versions;
 }
 
